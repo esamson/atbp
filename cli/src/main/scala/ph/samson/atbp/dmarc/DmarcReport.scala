@@ -2,7 +2,14 @@ package ph.samson.atbp.dmarc
 
 import java.time.Instant
 
-case class ReportSource(fileName: String)
+case class ReportSource(fileName: String, memberName: Option[String]) {
+  def displayName: String =
+    memberName.fold(fileName)(name => s"$fileName!/$name")
+}
+
+object ReportSource {
+  def apply(fileName: String): ReportSource = ReportSource(fileName, None)
+}
 
 case class DmarcReport(
     source: ReportSource,

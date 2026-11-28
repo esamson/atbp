@@ -3,7 +3,12 @@ package ph.samson.atbp.dmarc
 import java.math.RoundingMode
 
 object DmarcHtml {
-  def render(reports: Seq[DmarcReport]): String = {
+  def render(reports: Seq[DmarcReport]): String = render(reports, Seq.empty)
+
+  private[atbp] def render(
+      reports: Seq[DmarcReport],
+      skipped: Seq[DmarcInputs.SkippedInput]
+  ): String = {
     val summary = DmarcSummary.from(reports)
     val totals = Seq(
       "Reports" -> reports.size.toString,
@@ -26,7 +31,7 @@ object DmarcHtml {
           )}</td>
            |<td>${escape(report.reportId)}</td><td>${report.begin}</td>
            |<td>${report.end}</td><td>${escape(
-            report.source.fileName
+            report.source.displayName
           )}</td></tr>""".stripMargin
       }
       .mkString("\n")
@@ -46,6 +51,7 @@ object DmarcHtml {
        |</head>
        |<body>
        |  <h1>DMARC aggregate report</h1>
+       |  ${renderSkipped(skipped)}
        |  <table>
        |    <caption>Summary</caption>
        |    <thead><tr><th scope="col">Measure</th><th scope="col">Value</th></tr></thead>
@@ -62,6 +68,22 @@ object DmarcHtml {
        |</html>
        |""".stripMargin
   }
+
+  private def renderSkipped(skipped: Seq[DmarcInputs.SkippedInput]): String =
+    if (skipped.isEmpty) ""
+    else {
+      val rows = skipped
+        .map { input =>
+          s"<tr><td>${escape(input.source.displayName)}</td><td>${escape(input.reason)}</td></tr>"
+        }
+        .mkString("\n")
+      s"""<p><strong>Partial results.</strong> Some inputs were skipped.</p>
+         |<table>
+         |  <caption>Skipped inputs</caption>
+         |  <thead><tr><th scope="col">Source</th><th scope="col">Reason</th></tr></thead>
+         |  <tbody>$rows</tbody>
+         |</table>""".stripMargin
+    }
 
   private def passRate(passes: BigInt, observations: BigInt): String =
     if (observations == 0) "unavailable"

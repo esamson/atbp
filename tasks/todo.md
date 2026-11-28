@@ -19,7 +19,7 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 ## Phase 2 — Account for every input
 
-- [ ] **3. Read compressed inputs and report partial results.** Depends on 2. Work in the directory/archive reader, summary diagnostics and `DmarcInputSpec`.
+- [x] **3. Read compressed inputs and report partial results.** Depends on 2. Work in the directory/archive reader, summary diagnostics and `DmarcInputSpec`.
   - Use the same XML reader for plain files, `.xml.gz` and each XML member of a ZIP. Read in place, keep source names and scope all streams. Enforce the expansion and entry limits in the plan while streaming.
   - A mixture of usable and malformed inputs still publishes and opens a page marked partial. Identify each skipped report or member and its reason. Retain readable ZIP siblings where processing can continue. If nothing is usable, preserve the previous page and return a diagnostic.
   - Verify with `sbt --client "cli/testOnly *DmarcInputSpec"`. Generate gzip and multi-member ZIPs from synthetic XML. Test equivalent totals per encoding, a bad member between good members, a non-XML member, a corrupt archive and inputs at and over the configured limits. Check that no members appear on disk.

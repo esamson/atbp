@@ -31,10 +31,10 @@ case class Dmarc(directory: Path) extends ToolCommand {
   ): Task[Unit] =
     for {
       absoluteDirectory <- ZIO.attempt(directory.toAbsolutePath.normalize())
-      reports <- DmarcInputs.read(absoluteDirectory, listInputs)
+      inputs <- DmarcInputs.read(absoluteDirectory, listInputs)
       output <- DmarcPublication.publish(
         absoluteDirectory,
-        DmarcHtml.render(reports),
+        DmarcHtml.render(inputs.reports, inputs.skipped),
         publication
       )
       _ <- Console.printLine(output)

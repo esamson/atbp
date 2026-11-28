@@ -1,0 +1,224 @@
+package ph.samson.atbp.cli
+
+import better.files.File
+import ph.samson.atbp.dmarc.DmarcHtml
+import ph.samson.atbp.dmarc.DmarcInputs
+import ph.samson.atbp.dmarc.DmarcInputs.Limits
+import ph.samson.atbp.dmarc.DmarcPublication
+import ph.samson.atbp.dmarc.DmarcSummary
+import zio.Ref
+import zio.Task
+import zio.ZIO
+import zio.test.*
+
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import scala.util.Using
+
+object DmarcInputSpec extends ZIOSpecDefault {
+  private def report(id: String, count: Int): String =
+    s"""<feedback>
+       |  <report_metadata><org_name>Synthetic Receiver</org_name><report_id>$id</report_id>
+       |    <date_range><begin>1767225600</begin><end>1767311999</end></date_range>
+       |  </report_metadata>
+       |  <policy_published><domain>example.test</domain><p>none</p></policy_published>
+       |  <record><row><source_ip>192.0.2.10</source_ip><count>$count</count>
+       |    <policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>fail</spf>
+       |    </policy_evaluated></row></record>
+       |</feedback>""".stripMargin
+
+  private def withDirectory(use: Path => Task[TestResult]): Task[TestResult] =
+    ZIO.acquireReleaseWith(
+      ZIO.attemptBlocking(File.newTemporaryDirectory("dmarc-inputs"))
+    )(file => ZIO.attemptBlocking(file.delete()).orDie)(dir => use(dir.path))
+
+  private def plain(path: Path, xml: String): Task[Unit] =
+    ZIO.attemptBlockingIO(Files.writeString(path, xml, UTF_8)).unit
+
+  private def gzip(path: Path, xml: String): Task[Unit] =
+    ZIO.attemptBlockingIO {
+      val bytes = new ByteArrayOutputStream()
+      Using.resource(new GZIPOutputStream(bytes))(_.write(xml.getBytes(UTF_8)))
+      Files.write(path, bytes.toByteArray)
+    }.unit
+
+  private def zip(path: Path, entries: (String, String)*): Task[Unit] =
+    ZIO.attemptBlockingIO {
+      val bytes = new ByteArrayOutputStream()
+      Using.resource(new ZipOutputStream(bytes)) { stream =>
+        entries.foreach { case (name, xml) =>
+          stream.putNextEntry(new ZipEntry(name))
+          stream.write(xml.getBytes(UTF_8))
+          stream.closeEntry()
+        }
+      }
+      Files.write(path, bytes.toByteArray)
+    }.unit
+
+  private def scan(dir: Path, limits: Limits) =
+    DmarcInputs.read(dir, DmarcInputs.list, limits)
+
+  override def spec = suite("DMARC report inputs")(
+    test("uses the same alignment and weighted counts for all three formats") {
+      withDirectory { dir =>
+        val xml = report("encoding", 5)
+        for {
+          _ <- plain(dir.resolve("plain.xml"), xml)
+          _ <- gzip(dir.resolve("compressed.xml.gz"), xml)
+          _ <- zip(dir.resolve("archive.zip"), "nested/record.XML" -> xml)
+          inputs <- DmarcInputs.read(dir, DmarcInputs.list)
+        } yield assertTrue(
+          inputs.reports.map(_.source.displayName).toSet ==
+            Set(
+              "plain.xml",
+              "compressed.xml.gz",
+              "archive.zip!/nested/record.XML"
+            ),
+          inputs.reports.map(_.reportId) == Vector.fill(3)("encoding"),
+          inputs.reports.forall(report =>
+            DmarcSummary.from(Seq(report)).dkimOnly == 5
+          ),
+          inputs.skipped.isEmpty
+        )
+      }
+    },
+    test(
+      "publishes and opens partial results with each skipped input and reason"
+    ) {
+      withDirectory { dir =>
+        val archive = dir.resolve("mixed.zip")
+        for {
+          _ <- zip(
+            archive,
+            "first.xml" -> report("first", 2),
+            "bad<&>.xml" -> "<feedback>",
+            "notes.txt" -> "fictional notes",
+            "nested/last.xml" -> report("last", 3)
+          )
+          _ <- plain(dir.resolve("malformed.xml"), "<feedback>")
+          _ <- plain(dir.resolve("corrupt.zip"), "This is not a ZIP archive.")
+          opened <- Ref.make(Option.empty[String])
+          _ <- Dmarc(dir).runWith(
+            uri =>
+              ZIO
+                .attemptBlockingIO(Files.readString(Path.of(uri), UTF_8))
+                .flatMap(html => opened.set(Some(html))),
+            DmarcInputs.list,
+            DmarcPublication.live
+          )
+          html <- opened.get.someOrFail(new Exception("report was not opened"))
+          entries <- ZIO.attemptBlockingIO(File(dir).list.map(_.name).toSet)
+        } yield assertTrue(
+          html.contains("Partial results"),
+          html.contains("<th scope=\"row\">Observations</th><td>5</td>"),
+          html.contains("mixed.zip!/bad&lt;&amp;&gt;.xml"),
+          html.contains("mixed.zip!/nested/last.xml"),
+          html.contains("malformed.xml"),
+          html.contains("corrupt.zip"),
+          html.contains("<th scope=\"col\">Reason</th>"),
+          !html.contains("notes.txt"),
+          entries == Set(
+            "mixed.zip",
+            "malformed.xml",
+            "corrupt.zip",
+            "dmarc-report.html"
+          )
+        )
+      }
+    },
+    test(
+      "accepts the exact input byte limit and skips larger files and members"
+    ) {
+      withDirectory { dir =>
+        val xml = report("limit", 5)
+        val cap = xml.getBytes(UTF_8).length
+        for {
+          _ <- plain(dir.resolve("plain.xml"), xml)
+          _ <- plain(dir.resolve("big.xml"), xml + " ")
+          _ <- gzip(dir.resolve("gzip.xml.gz"), xml)
+          _ <- gzip(dir.resolve("big.xml.gz"), xml + " ")
+          _ <- zip(
+            dir.resolve("mixed.zip"),
+            "big.xml" -> (xml + " "),
+            "exact.xml" -> xml
+          )
+          result <- scan(dir, Limits(cap, cap.toLong * 4, 4))
+        } yield assertTrue(
+          result.reports.map(_.source.displayName).toSet ==
+            Set("plain.xml", "gzip.xml.gz", "mixed.zip!/exact.xml"),
+          result.skipped.map(_.source.displayName).toSet ==
+            Set("big.xml", "big.xml.gz", "mixed.zip!/big.xml"),
+          result.skipped.forall(_.reason.contains("byte limit"))
+        )
+      }
+    },
+    test(
+      "stops midway at the archive expansion limit and keeps completed reports"
+    ) {
+      withDirectory { dir =>
+        val first = report("first", 2)
+        val second = report("second", 3)
+        val expandedLimit = first.getBytes(UTF_8).length.toLong + second
+          .getBytes(UTF_8)
+          .length / 2
+        for {
+          _ <- zip(
+            dir.resolve("a-budget.zip"),
+            "first.xml" -> first,
+            "unfinished.xml" -> second,
+            "unread.xml" -> report("unread", 9)
+          )
+          _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
+          result <- scan(dir, Limits(2048, expandedLimit, 4))
+          html = DmarcHtml.render(result.reports, result.skipped)
+        } yield assertTrue(
+          result.reports.map(_.reportId) == Vector("first", "later"),
+          DmarcSummary.from(result.reports).observations == 6,
+          result.skipped.map(_.source.displayName) == Vector(
+            "a-budget.zip!/unfinished.xml"
+          ),
+          html.contains("Partial results"),
+          html.contains("a-budget.zip!/unfinished.xml"),
+          html.contains("archive expanded-byte limit")
+        )
+      }
+    },
+    test(
+      "counts ignored ZIP entries and stops before processing the next entry"
+    ) {
+      withDirectory { dir =>
+        val first = report("first", 2)
+        val last = report("last", 3)
+        val exactBytes = (first + last).getBytes(UTF_8).length.toLong
+        for {
+          _ <- zip(
+            dir.resolve("a-entries.zip"),
+            "ignore.txt" -> "notes".repeat(500),
+            "first.xml" -> first,
+            "unread.xml" -> last
+          )
+          _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
+          limited <- scan(dir, Limits(2048, exactBytes, 2))
+          exact <- scan(dir, Limits(2048, exactBytes, 3))
+          html = DmarcHtml.render(limited.reports, limited.skipped)
+        } yield assertTrue(
+          limited.reports.map(_.reportId) == Vector("first", "later"),
+          DmarcSummary.from(limited.reports).observations == 6,
+          limited.skipped.map(_.source.displayName) == Vector(
+            "a-entries.zip!/unread.xml"
+          ),
+          html.contains("Partial results"),
+          html.contains("a-entries.zip!/unread.xml"),
+          html.contains("archive entry limit"),
+          exact.reports.map(_.reportId) == Vector("first", "last", "later"),
+          exact.skipped.isEmpty
+        )
+      }
+    }
+  )
+}

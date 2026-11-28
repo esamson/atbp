@@ -40,10 +40,17 @@ object DmarcXml {
         _ <- ZIO
           .fail(new IOException(s"XML exceeds the $maxBytes byte limit"))
           .when(bytes.length > maxBytes)
-        parsed <- ZIO.attemptBlocking(parse(source, bytes))
-        report <- ZIO.fromEither(parsed.left.map(new IOException(_)))
+        report <- parseBytes(source, bytes)
       } yield report
     }
+
+  private[dmarc] def parseBytes(
+      source: ReportSource,
+      bytes: Array[Byte]
+  ): Task[DmarcReport] =
+    ZIO
+      .attemptBlocking(parse(source, bytes))
+      .flatMap(result => ZIO.fromEither(result.left.map(new IOException(_))))
 
   private def parse(
       source: ReportSource,

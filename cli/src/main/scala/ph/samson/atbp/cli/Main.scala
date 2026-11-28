@@ -36,6 +36,7 @@ object Main extends ZIOCliDefault {
 
   val atbp = Command(Name, logging)
     .subcommands(
+      Dmarc.command,
       Hubad.command,
       Liga.command,
       Markdown2Confluence.command,
@@ -75,12 +76,9 @@ object Main extends ZIOCliDefault {
     summary = text("Assorted tooling bits and pieces"),
     command = atbp
   ) { case ((verbose, quiet), toolCommand) =>
-    val run = for {
-      conf <- Conf.appConf
-      _ <- toolCommand.run(conf).tapErrorCause { cause =>
-        ZIO.logErrorCause(s"run failed: $toolCommand", cause)
-      }
-    } yield ()
+    val run = toolCommand.execute.tapErrorCause { cause =>
+      ZIO.logErrorCause(s"run failed: $toolCommand", cause)
+    }
 
     val logger = if (quiet) {
       quietLogger
@@ -90,28 +88,34 @@ object Main extends ZIOCliDefault {
       regularLogger
     }
 
-    val exitHandler = run.catchSomeCause { case f @ Cause.Fail(throwable, _) =>
+    handleRunFailure(run, exit(_)).provide(logger)
+  }
+
+  private[cli] def handleRunFailure(
+      run: ZIO[Any, Throwable, Unit],
+      requestExit: ExitCode => ZIO[Any, Nothing, Unit]
+  ): ZIO[Any, Throwable, Unit] =
+    run.catchSomeCause { case f @ Cause.Fail(throwable, _) =>
       throwable match {
-        case _: IllegalArgumentException => logAndExit(f, ExitCode(1))
-        case _                           =>
+        case _: IllegalArgumentException =>
+          logAndExit(f, ExitCode(1), requestExit)
+        case _ =>
           for {
             _ <- ZIO.logErrorCause(s"Unhandled $throwable", f)
-            u <- logAndExit(f, ExitCode(11))
+            u <- logAndExit(f, ExitCode(11), requestExit)
           } yield u
       }
     }
 
-    exitHandler.provide(logger)
-  }
-
-  def logAndExit(
+  private def logAndExit(
       cause: Cause.Fail[Throwable],
-      exitCode: ExitCode
+      exitCode: ExitCode,
+      requestExit: ExitCode => ZIO[Any, Nothing, Unit]
   ): ZIO[Any, Nothing, Unit] =
     for {
       _ <- ZIO.logDebugCause(cause)
       _ <- ZIO.logError(cause.value.getMessage)
-      _ <- exit(exitCode)
+      _ <- requestExit(exitCode)
     } yield ()
 
   lazy val quietLogger = {

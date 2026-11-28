@@ -1,0 +1,273 @@
+package ph.samson.atbp.cli
+
+import better.files.File
+import ph.samson.atbp.dmarc.DmarcInputs
+import ph.samson.atbp.dmarc.DmarcPublication
+import zio.ExitCode
+import zio.Ref
+import zio.Task
+import zio.ZIO
+import zio.cli.CliConfig
+import zio.cli.CommandDirective
+import zio.test.*
+
+import java.io.IOException
+import java.net.URI
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+
+object DmarcCommandSpec extends ZIOSpecDefault {
+  private val inputName = "fictional report.xml"
+  private val oldHtml = "Previously generated report"
+  private val xml =
+    """<feedback>
+      |  <report_metadata>
+      |    <org_name>Fictional Réceiver</org_name><report_id>test-01</report_id>
+      |    <date_range><begin>1767225600</begin><end>1767311999</end></date_range>
+      |  </report_metadata>
+      |  <policy_published><domain>example.test</domain><p>none</p></policy_published>
+      |  <record><row><source_ip>192.0.2.10</source_ip><count>5</count>
+      |    <policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>pass</spf>
+      |    </policy_evaluated></row></record>
+      |</feedback>""".stripMargin
+
+  private def parse(args: String*): Task[Dmarc] =
+    Main.atbp.parse(List("atbp", "dmarc") ++ args, CliConfig.default).flatMap {
+      case CommandDirective.UserDefined(_, (_, command: Dmarc)) =>
+        ZIO.succeed(command)
+      case _ => ZIO.fail(new Exception("expected the registered DMARC command"))
+    }
+
+  private def withDirectory(use: Path => Task[TestResult]): Task[TestResult] =
+    ZIO.acquireReleaseWith(
+      ZIO.attemptBlocking(File.newTemporaryDirectory("dmarc reports "))
+    )(file => ZIO.attemptBlocking(file.delete()).orDie)(dir => use(dir.path))
+
+  private def write(path: Path, content: String): Task[Unit] =
+    ZIO.attemptBlockingIO(Files.writeString(path, content, UTF_8)).unit
+
+  private def read(path: Path): Task[String] =
+    ZIO.attemptBlockingIO(Files.readString(path, UTF_8))
+
+  private def directoryEntries(dir: Path): Task[Set[String]] =
+    ZIO.attemptBlockingIO(File(dir).list.map(_.name).toSet)
+
+  private def runAndCaptureExit(run: Task[Unit]): Task[Option[ExitCode]] =
+    for {
+      exitCode <- Ref.make(Option.empty[ExitCode])
+      _ <- Main.handleRunFailure(run, code => exitCode.set(Some(code)))
+      code <- exitCode.get
+    } yield code
+
+  private def runWith(
+      directory: Path,
+      opener: URI => Task[Unit],
+      publication: DmarcPublication.Operations
+  ): Task[Unit] =
+    Dmarc(directory).runWith(opener, DmarcInputs.list, publication)
+
+  override def spec = suite("DMARC command")(
+    test("registers the command with an optional directory and useful help") {
+      withDirectory { dir =>
+        val cwd = Path.of("").toAbsolutePath.normalize()
+        val relative = cwd.relativize(dir)
+        for {
+          default <- parse()
+          fromRelative <- parse(relative.toString)
+          fromAbsolute <- parse(dir.toString)
+          help <- Main.atbp.parse(
+            List("atbp", "dmarc", "--help"),
+            CliConfig.default
+          )
+        } yield {
+          val text = Dmarc.command.helpDoc.toPlaintext(color = false)
+          assertTrue(
+            default.directory.toAbsolutePath.normalize() == cwd,
+            !fromRelative.directory.isAbsolute,
+            fromRelative.directory.toAbsolutePath.normalize() == dir,
+            fromAbsolute.directory == dir,
+            help match {
+              case CommandDirective.BuiltIn(_) => true
+              case _                           => false
+            },
+            text.contains("<directory>"),
+            text.contains(".xml"),
+            text.contains(".xml.gz"),
+            text.contains(".zip"),
+            text.contains("dmarc-report.html"),
+            text.contains("default browser")
+          )
+        }
+      }
+    },
+    test(
+      "refreshes UTF-8 HTML and prints the path before opening its file URI"
+    ) {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        for {
+          _ <- write(target, oldHtml)
+          _ <- write(dir.resolve(inputName), xml)
+          nested <- ZIO.attemptBlockingIO(
+            Files.createDirectory(dir.resolve("nested"))
+          )
+          _ <- write(nested.resolve("another.xml"), xml)
+          _ <- write(dir.resolve("unrelated.txt"), xml)
+          _ <- ZIO.attemptBlockingIO(
+            Files.createDirectory(dir.resolve("not-a-file.xml"))
+          )
+          opens <- Ref.make(Vector.empty[(URI, String, Vector[String])])
+          opener = (uri: URI) =>
+            for {
+              output <- TestConsole.output
+              content <- read(Path.of(uri))
+              _ <- opens.update(_ :+ (uri, content, output.toVector))
+            } yield ()
+          _ <- runWith(dir, opener, DmarcPublication.live)
+          first <- read(target)
+          _ <- write(
+            dir.resolve(inputName),
+            xml.replace("<count>5", "<count>12")
+          )
+          _ <- runWith(dir, opener, DmarcPublication.live)
+          second <- read(target)
+          opened <- opens.get
+        } yield assertTrue(
+          first.contains("<th scope=\"row\">Observations</th><td>5</td>"),
+          second.contains("<th scope=\"row\">Observations</th><td>12</td>"),
+          first.contains("Fictional Réceiver"),
+          opened.map(_._1) == Vector(target.toUri, target.toUri),
+          opened.map(_._2) == Vector(first, second),
+          opened.map(_._3) == Vector(
+            Vector(s"$target\n"),
+            Vector(s"$target\n", s"$target\n")
+          )
+        )
+      }
+    },
+    test(
+      "returns a nonzero exit after the browser fails and keeps the printed HTML"
+    ) {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        for {
+          _ <- write(dir.resolve(inputName), xml)
+          exit <- runAndCaptureExit(
+            runWith(
+              dir,
+              _ => ZIO.fail(new IOException("synthetic browser failure")),
+              DmarcPublication.live
+            )
+          )
+          output <- TestConsole.output
+          logs <- ZTestLogger.logOutput
+          result <- read(target)
+        } yield assertTrue(
+          exit.exists(_.code != 0),
+          output.toVector == Vector(s"$target\n"),
+          logs.exists(_.message().contains("synthetic browser failure")),
+          result.contains("Fictional Réceiver")
+        )
+      }
+    },
+    test(
+      "diagnoses invalid directories, unreadable directories, and zero usable reports"
+    ) {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        for {
+          _ <- write(target, oldHtml)
+          _ <- write(dir.resolve(inputName), "<invalid>")
+          opens <- Ref.make(0)
+          opener = (_: URI) => opens.update(_ + 1)
+          missing <- runAndCaptureExit(
+            runWith(dir.resolve("missing"), opener, DmarcPublication.live)
+          )
+          unreadable <- runAndCaptureExit(
+            Dmarc(dir).runWith(
+              opener,
+              _ => ZIO.fail(new IOException("synthetic unreadable directory")),
+              DmarcPublication.live
+            )
+          )
+          zero <- runAndCaptureExit(runWith(dir, opener, DmarcPublication.live))
+          logs <- ZTestLogger.logOutput
+          result <- read(target)
+          calls <- opens.get
+          output <- TestConsole.output
+        } yield assertTrue(
+          List(missing, unreadable, zero).forall(_.exists(_.code != 0)),
+          logs.exists(_.message().contains("missing")),
+          logs.exists(_.message().contains("synthetic unreadable directory")),
+          logs.exists(_.message().contains("no usable")),
+          result == oldHtml,
+          output.isEmpty,
+          calls == 0
+        )
+      }
+    },
+    test("a failed write keeps the old HTML and removes the temporary file") {
+      withDirectory { dir =>
+        val operations = DmarcPublication.live.copy(write =
+          (temp, _) =>
+            write(temp, "incomplete") *> ZIO.fail(
+              new IOException("synthetic write failure")
+            )
+        )
+        publicationFailure(dir, operations, "synthetic write failure")
+      }
+    },
+    test("failed atomic replacement leaves the old HTML byte-for-byte intact") {
+      withDirectory { dir =>
+        for {
+          completed <- Ref.make(Option.empty[String])
+          operations = DmarcPublication.live.copy(move =
+            (temp, _) =>
+              read(temp).flatMap(contents => completed.set(Some(contents))) *>
+                ZIO.fail(
+                  new IOException("synthetic atomic replacement failure")
+                )
+          )
+          verified <- publicationFailure(
+            dir,
+            operations,
+            "synthetic atomic replacement failure"
+          )
+          staged <- completed.get
+        } yield verified && assertTrue(
+          staged.exists(_.contains("Fictional Réceiver")),
+          staged.exists(_.trim.endsWith("</html>"))
+        )
+      }
+    }
+  )
+
+  private def publicationFailure(
+      dir: Path,
+      operations: DmarcPublication.Operations,
+      reason: String
+  ): Task[TestResult] = {
+    val target = dir.resolve("dmarc-report.html")
+    for {
+      _ <- write(target, oldHtml)
+      _ <- write(dir.resolve(inputName), xml)
+      opens <- Ref.make(0)
+      exit <- runAndCaptureExit(
+        runWith(dir, _ => opens.update(_ + 1), operations)
+      )
+      logs <- ZTestLogger.logOutput
+      contents <- ZIO.attemptBlockingIO(Files.readAllBytes(target))
+      names <- directoryEntries(dir)
+      calls <- opens.get
+      output <- TestConsole.output
+    } yield assertTrue(
+      exit.exists(_.code != 0),
+      logs.exists(_.message().contains(reason)),
+      contents.sameElements(oldHtml.getBytes(UTF_8)),
+      names == Set(inputName, "dmarc-report.html"),
+      calls == 0,
+      output.isEmpty
+    )
+  }
+}

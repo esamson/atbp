@@ -9,13 +9,13 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
   - Derive DMARC from aligned SPF or DKIM in `policy_evaluated`. With the spec’s four `example.test` rows, the rendered summary shows counts of 5 both, 4 SPF only, 2 DKIM only and 1 neither, giving 12 observations, 11 passes (91.7%) and one failure. Include a case where raw authentication and alignment disagree.
   - Verify with `sbt --client "cli/testOnly *DmarcSummarySpec"`. Assert the labelled summary values, include escaped report-controlled text, and verify that a synthetic document with a DTD is rejected before resolution.
 
-- [ ] **2. Publish and open the summary through the CLI.** Depends on 1. Work in `cli/Main.scala`, `cli/Dmarc.scala`, the local publication code and `DmarcCommandSpec`.
+- [x] **2. Publish and open the summary through the CLI.** Depends on 1. Work in `cli/Main.scala`, `cli/Dmarc.scala`, the local publication code and `DmarcCommandSpec`.
   - Register the optional directory argument. Exercise the current-directory default, relative and absolute paths with spaces, and help describing the formats, output filename and browser launch. Scan immediate regular inputs, ignoring subdirectories, unrelated files and existing output.
   - Create or refresh UTF-8 `dmarc-report.html` only after successful analysis and writing. The test opener must observe the already-printed absolute path and read the completed file at the supplied file URI. An opener failure produces a diagnostic and nonzero exit while leaving the new file readable.
   - Verify with `sbt --client "cli/testOnly *DmarcCommandSpec"`. Cover successful replacement, invalid/unreadable directories, zero usable reports and write failure. Seed prior output where possible and check its bytes and zero opener calls on pre-publication failures. Use controlled I/O failures where filesystem permissions are unreliable.
   - Force atomic replacement to fail after the temporary HTML is complete and closed. Check that the previous report is byte-for-byte intact, the temporary file was removed, a diagnostic was emitted, the command exits nonzero and the browser opener received zero calls.
 
-- [ ] **Checkpoint 1.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Review the four-row report through the registered command, including a second run into the same directory.
+- [x] **Checkpoint 1.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Review the four-row report through the registered command, including a second run into the same directory.
 
 ## Phase 2 — Account for every input
 

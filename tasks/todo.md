@@ -25,12 +25,12 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
   - Verify with `sbt --client "cli/testOnly *DmarcInputSpec"`. Generate gzip and multi-member ZIPs from synthetic XML. Test equivalent totals per encoding, a bad member between good members, a non-XML member, a corrupt archive and inputs at and over the configured limits. Check that no members appear on disk.
   - Force the archive byte limit midway through a member and, separately, the entry limit between members. Include another valid file after the ZIP. Assert that completed reports remain eligible, the unfinished and unread members contribute zero observations, and the later file is processed. Check the partial notice for the archive, the limit reached and the stopping member when known.
 
-- [ ] **4. Count undisputed reports and show conflicts separately.** Depends on 3. Work in copy comparison, summary diagnostics and `DmarcDuplicateSpec`.
+- [x] **4. Count undisputed reports and show conflicts separately.** Depends on 3. Work in copy comparison, summary diagnostics and `DmarcDuplicateSpec`.
   - Group by receiver, policy domain and report ID before summing. Equivalent copies across files or members count once and are listed by source. The same ID under another receiver or domain counts independently.
   - When copies disagree, exclude the entire identity from the report count, observation totals, pass-rate numerator and denominator, and all downstream breakdowns. Show the disputed identity once with each source, candidate count and discrepancy. If every parsed identity is disputed, still publish and open the page with the pass rate labelled “unavailable.”
   - Verify with `sbt --client "cli/testOnly *DmarcDuplicateSpec"`. Add a pair claiming 12 and 15 observations to an undisputed baseline. Assert the baseline totals and rate, one dispute and both candidate counts in either input order. Also test conflicts over policy with equal counts, equivalent re-encoded/reordered copies, independent identities and a directory containing only disputed copies.
 
-- [ ] **Checkpoint 2.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Review one synthetic mixed-directory result and reconcile the displayed report and observation counts with the selected sources, skipped-input reasons and conflict notices.
+- [x] **Checkpoint 2.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Review one synthetic mixed-directory result and reconcile the displayed report and observation counts with the selected sources, skipped-input reasons and conflict notices.
 
 ## Phase 3 — Explain the observations
 

@@ -11,6 +11,13 @@ object ReportSource {
   def apply(fileName: String): ReportSource = ReportSource(fileName, None)
 }
 
+case class DmarcField(name: String, value: String, language: Option[String])
+
+object DmarcField {
+  given Ordering[DmarcField] =
+    Ordering.by(field => (field.name, field.value, field.language))
+}
+
 case class DmarcReport(
     source: ReportSource,
     receiver: String,
@@ -18,6 +25,7 @@ case class DmarcReport(
     reportId: String,
     begin: Instant,
     end: Instant,
+    publishedPolicy: Vector[DmarcField],
     rows: Vector[DmarcRow]
 )
 
@@ -25,7 +33,12 @@ case class DmarcRow(
     sourceIp: String,
     count: Long,
     alignedDkim: Boolean,
-    alignedSpf: Boolean
+    alignedSpf: Boolean,
+    disposition: Option[String],
+    identifiers: Vector[DmarcField],
+    overrideReasons: Vector[Vector[DmarcField]],
+    rawDkim: Vector[Vector[DmarcField]],
+    rawSpf: Vector[Vector[DmarcField]]
 ) {
   def alignment: Alignment = (alignedDkim, alignedSpf) match {
     case (true, true)   => Alignment.Both
@@ -50,7 +63,10 @@ case class DmarcSummary(
 }
 
 object DmarcSummary {
-  def from(reports: Seq[DmarcReport]): DmarcSummary = {
+  def from(reports: Seq[DmarcReport]): DmarcSummary =
+    fromCounted(DmarcSelection.from(reports).counted.map(_.report))
+
+  private[dmarc] def fromCounted(reports: Seq[DmarcReport]): DmarcSummary = {
     val counts = reports.iterator
       .flatMap(_.rows)
       .toVector

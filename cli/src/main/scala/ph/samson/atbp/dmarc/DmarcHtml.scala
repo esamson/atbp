@@ -9,9 +9,11 @@ object DmarcHtml {
       reports: Seq[DmarcReport],
       skipped: Seq[DmarcInputs.SkippedInput]
   ): String = {
-    val summary = DmarcSummary.from(reports)
+    val selection = DmarcSelection.from(reports)
+    val counted = selection.counted.map(_.report)
+    val summary = DmarcSummary.fromCounted(counted)
     val totals = Seq(
-      "Reports" -> reports.size.toString,
+      "Reports" -> counted.size.toString,
       "Observations" -> summary.observations.toString,
       "DMARC passes" -> summary.passes.toString,
       "DMARC failures" -> summary.neither.toString,
@@ -24,7 +26,7 @@ object DmarcHtml {
       s"""<tr><th scope="row">$label</th><td>$count</td></tr>"""
     }.mkString("\n")
 
-    val windows = reports
+    val windows = counted
       .map { report =>
         s"""<tr><td>${escape(report.receiver)}</td><td>${escape(
             report.policyDomain
@@ -64,10 +66,151 @@ object DmarcHtml {
        |    <th scope="col">End (UTC)</th><th scope="col">Source</th></tr></thead>
        |    <tbody>$windows</tbody>
        |  </table>
+       |  ${renderDuplicates(selection.counted)}
+       |  ${renderDisputes(selection.disputed)}
        |</body>
        |</html>
        |""".stripMargin
   }
+
+  private def renderDuplicates(
+      reports: Vector[DmarcSelection.Counted]
+  ): String = {
+    val duplicates = reports.filter(_.sources.size > 1)
+    if (duplicates.isEmpty) ""
+    else {
+      val rows = duplicates
+        .map { counted =>
+          val report = counted.report
+          val sources =
+            counted.sources.map(source => escape(source.displayName))
+          s"""<tr><td>${escape(report.receiver)}</td><td>${escape(
+              report.policyDomain
+            )}</td>
+             |<td>${escape(report.reportId)}</td><td>${renderList(
+              sources
+            )}</td></tr>""".stripMargin
+        }
+        .mkString("\n")
+      s"""<table>
+         |  <caption>Duplicate reports counted once</caption>
+         |  <thead><tr><th scope="col">Receiver</th><th scope="col">Policy domain</th>
+         |  <th scope="col">Report ID</th><th scope="col">Equivalent sources</th></tr></thead>
+         |  <tbody>$rows</tbody>
+         |</table>""".stripMargin
+    }
+  }
+
+  private def renderDisputes(
+      disputes: Vector[DmarcSelection.Disputed]
+  ): String =
+    if (disputes.isEmpty) ""
+    else {
+      s"""<section>
+         |  <h2>Disputed reports</h2>
+         |  <p>Copies disagree. The summary excludes these reports.</p>
+         |  ${disputes.map(renderDispute).mkString("\n")}
+         |</section>""".stripMargin
+    }
+
+  private case class EvidenceColumn(
+      label: String,
+      render: DmarcSelection.Candidate => String
+  )
+
+  private def renderDispute(dispute: DmarcSelection.Disputed): String = {
+    val candidates = dispute.candidates
+    val reports = candidates.map(_.report)
+    val report = dispute.report
+    val commonRows = candidates.tail.foldLeft(candidates.head.rowCounts) {
+      (common, candidate) =>
+        common.filter { case (row, occurrences) =>
+          candidate.rowCounts.get(row).contains(occurrences)
+        }
+    }
+    val columns = Vector(
+      Option.when(
+        reports.map(report => (report.begin, report.end)).distinct.size > 1
+      )(
+        EvidenceColumn(
+          "Reporting window differs (UTC)",
+          candidate => s"${candidate.report.begin} to ${candidate.report.end}"
+        )
+      ),
+      Option.when(reports.map(_.publishedPolicy).distinct.size > 1)(
+        EvidenceColumn(
+          "Published policy differs",
+          candidate => renderFields(candidate.report.publishedPolicy)
+        )
+      ),
+      Option.when(candidates.exists(_.rowCounts != commonRows))(
+        EvidenceColumn(
+          "Counted rows differ",
+          candidate => {
+            val differingRows =
+              candidate.report.rows.distinct.filterNot(commonRows.contains)
+            val evidence = differingRows.map(row =>
+              renderRowEvidence(row, candidate.rowCounts(row))
+            )
+            renderList(evidence)
+          }
+        )
+      )
+    ).flatten
+    val headings = columns
+      .map(column => s"""<th scope="col">${column.label}</th>""")
+      .mkString
+    val rows = candidates
+      .map { candidate =>
+        val sources = escape(candidate.report.source.displayName)
+        val evidence = columns
+          .map(column => s"<td>${column.render(candidate)}</td>")
+          .mkString
+        s"<tr><td>$sources</td><td>${candidate.observations}</td>$evidence</tr>"
+      }
+      .mkString("\n")
+    s"""<table>
+       |  <caption>${escape(report.receiver)} · ${escape(
+        report.policyDomain
+      )} · ${escape(report.reportId)}</caption>
+       |  <thead><tr><th scope="col">Candidate source</th><th scope="col">Observations</th>$headings</tr></thead>
+       |  <tbody>$rows</tbody>
+       |</table>""".stripMargin
+  }
+
+  private def renderRowEvidence(row: DmarcRow, occurrences: Int): String = {
+    val alignment =
+      s"DKIM aligned ${alignmentResult(row.alignedDkim)}, SPF aligned ${alignmentResult(row.alignedSpf)}"
+    val disposition = row.disposition.fold("unreported")(escape)
+    val repetition =
+      if (occurrences == 1) "" else s", $occurrences identical rows"
+    val evidence = Vector(
+      s"Identifiers ${renderFields(row.identifiers)}",
+      s"Policy override reasons ${renderList(row.overrideReasons.map(renderFields))}",
+      s"Raw DKIM ${renderList(row.rawDkim.map(renderFields))}",
+      s"Raw SPF ${renderList(row.rawSpf.map(renderFields))}"
+    )
+    s"${escape(row.sourceIp)}, ${row.count} observations$repetition, $alignment, disposition $disposition${renderList(evidence)}"
+  }
+
+  private def alignmentResult(aligned: Boolean): String =
+    if (aligned) "pass" else "fail"
+
+  private def renderFields(fields: Vector[DmarcField]): String =
+    if (fields.isEmpty) "unreported"
+    else
+      fields
+        .map { field =>
+          val value =
+            if (field.value.isEmpty) "unreported" else escape(field.value)
+          val language = field.language.fold("")(name => s" (${escape(name)})")
+          s"${escape(field.name)}$language = $value"
+        }
+        .mkString(", ")
+
+  private def renderList(items: Vector[String]): String =
+    if (items.isEmpty) "unreported"
+    else items.map(item => s"<li>$item</li>").mkString("<ul>", "", "</ul>")
 
   private def renderSkipped(skipped: Seq[DmarcInputs.SkippedInput]): String =
     if (skipped.isEmpty) ""

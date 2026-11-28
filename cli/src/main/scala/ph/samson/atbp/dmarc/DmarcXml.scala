@@ -13,6 +13,7 @@ import java.nio.file.Path
 import java.time.Instant
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
+import scala.math.Ordering.Implicits.seqOrdering
 
 object DmarcXml {
   val DefaultMaxBytes: Int = 16 * 1024 * 1024
@@ -115,6 +116,7 @@ object DmarcXml {
       reportId,
       begin,
       end,
+      fields(policy).filterNot(_.name == "domain"),
       rows
     )
   }
@@ -128,14 +130,50 @@ object DmarcXml {
       _ <- Either.cond(count >= 0, (), "row count must be nonnegative")
       dkim <- aligned(evaluated, "dkim")
       spf <- aligned(evaluated, "spf")
-    } yield DmarcRow(sourceIp, count, dkim, spf)
+    } yield {
+      val authResults = children(record, "auth_results").nextOption()
+      DmarcRow(
+        sourceIp,
+        count,
+        dkim,
+        spf,
+        children(evaluated, "disposition")
+          .map(_.getTextContent.trim)
+          .find(_.nonEmpty),
+        children(record, "identifiers").nextOption().fold(Vector.empty)(fields),
+        evidence(Some(evaluated), "reason"),
+        evidence(authResults, "dkim"),
+        evidence(authResults, "spf")
+      )
+    }
 
   private def children(parent: Element, name: String): Iterator[Element] =
+    children(parent).filter(_.getLocalName == name)
+
+  private def children(parent: Element): Iterator[Element] =
     Iterator
       .unfold(Option(parent.getFirstChild))(
         _.map(node => node -> Option(node.getNextSibling))
       )
-      .collect { case child: Element if child.getLocalName == name => child }
+      .collect { case child: Element => child }
+
+  private def fields(parent: Element): Vector[DmarcField] =
+    children(parent)
+      .map { child =>
+        val language =
+          Option(child.getAttributeNS(XMLConstants.XML_NS_URI, "lang"))
+            .filter(_.nonEmpty)
+            .orElse(Option(child.getAttribute("lang")).filter(_.nonEmpty))
+        DmarcField(child.getLocalName, child.getTextContent.trim, language)
+      }
+      .toVector
+      .sorted
+
+  private def evidence(
+      parent: Option[Element],
+      name: String
+  ): Vector[Vector[DmarcField]] =
+    parent.iterator.flatMap(children(_, name)).map(fields).toVector.sorted
 
   private def requiredChild(
       parent: Element,

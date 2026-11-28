@@ -4,7 +4,7 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 ## Phase 1 — Open one local report
 
-- [ ] **1. Read a plain XML report into a weighted summary.** No dependencies. Work in the `dmarc` reader, analysis, renderer and `DmarcSummarySpec`.
+- [x] **1. Read a plain XML report into a weighted summary.** No dependencies. Work in the `dmarc` reader, analysis, renderer and `DmarcSummarySpec`.
   - Parse receiver, policy domain, report ID, UTC window and counted rows. Reject DTDs, disable external entity resolution, bound input size and close resources even on parse failure.
   - Derive DMARC from aligned SPF or DKIM in `policy_evaluated`. With the spec’s four `example.test` rows, the rendered summary shows counts of 5 both, 4 SPF only, 2 DKIM only and 1 neither, giving 12 observations, 11 passes (91.7%) and one failure. Include a case where raw authentication and alignment disagree.
   - Verify with `sbt --client "cli/testOnly *DmarcSummarySpec"`. Assert the labelled summary values, include escaped report-controlled text, and verify that a synthetic document with a DTD is rejected before resolution.

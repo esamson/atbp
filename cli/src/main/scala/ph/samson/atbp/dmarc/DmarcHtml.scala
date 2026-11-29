@@ -67,6 +67,7 @@ object DmarcHtml {
        |    <tbody>$windows</tbody>
        |  </table>
        |  ${renderCoverage(counted)}
+       |  ${renderAffectedGroups(counted)}
        |  ${renderDuplicates(selection.counted)}
        |  ${renderDisputes(selection.disputed)}
        |</body>
@@ -161,6 +162,87 @@ object DmarcHtml {
         )
       ).mkString("\n")
     }
+
+  private def renderAffectedGroups(reports: Vector[DmarcReport]): String = {
+    val groups = reports
+      .flatMap { report =>
+        report.rows.flatMap { row =>
+          val outcome = row.alignment match {
+            case Alignment.Neither  => Some((0, "Full failure"))
+            case Alignment.SpfOnly  => Some((1, "SPF-only pass"))
+            case Alignment.DkimOnly => Some((2, "DKIM-only pass"))
+            case Alignment.Both     => None
+          }
+          outcome.map { case (priority, label) =>
+            (priority, label, report, row)
+          }
+        }
+      }
+      .sortBy { case (priority, _, report, row) =>
+        (
+          priority,
+          -row.count,
+          report.policyDomain,
+          report.receiver,
+          report.begin,
+          report.end,
+          row.sourceIp,
+          report.source.displayName,
+          report.reportId
+        )
+      }
+
+    if (groups.isEmpty) ""
+    else {
+      val rows = groups.map { case (_, label, report, row) =>
+        Vector(
+          label,
+          escape(report.policyDomain),
+          escape(report.receiver),
+          report.begin.toString,
+          report.end.toString,
+          escape(row.sourceIp),
+          row.count.toString,
+          alignmentResult(row.alignedSpf),
+          alignmentResult(row.alignedDkim),
+          escape(report.source.displayName),
+          renderAuthentication(row.rawSpf, Vector("domain", "result")),
+          renderAuthentication(
+            row.rawDkim,
+            Vector("domain", "result", "selector")
+          )
+        )
+      }
+      renderTable(
+        "Affected observation groups",
+        Vector(
+          "DMARC outcome",
+          "Policy domain",
+          "Receiver",
+          "Begin (UTC)",
+          "End (UTC)",
+          "Source IP",
+          "Observations",
+          "SPF alignment",
+          "DKIM alignment",
+          "Source file/member",
+          "Raw SPF",
+          "Raw DKIM"
+        ),
+        rows
+      )
+    }
+  }
+
+  private def renderAuthentication(
+      entries: Vector[Vector[DmarcField]],
+      expectedFields: Vector[String]
+  ): String =
+    renderList(entries.map { fields =>
+      val missing =
+        expectedFields.filterNot(name => fields.exists(_.name == name))
+      renderFields((fields ++ missing.map(DmarcField(_, "", None))).sorted)
+    })
 
   private def renderTable(
       caption: String,

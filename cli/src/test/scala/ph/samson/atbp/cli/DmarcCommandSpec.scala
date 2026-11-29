@@ -7,8 +7,10 @@ import zio.ExitCode
 import zio.Ref
 import zio.Task
 import zio.ZIO
+import zio.cli.CliApp
 import zio.cli.CliConfig
 import zio.cli.CommandDirective
+import zio.cli.HelpDoc.Span.text
 import zio.test.*
 
 import java.io.IOException
@@ -76,6 +78,10 @@ object DmarcCommandSpec extends ZIOSpecDefault {
           default <- parse()
           fromRelative <- parse(relative.toString)
           fromAbsolute <- parse(dir.toString)
+          withQuiet <- Main.atbp.parse(
+            List("atbp", "--quiet", "dmarc", dir.toString),
+            CliConfig.default
+          )
           help <- Main.atbp.parse(
             List("atbp", "dmarc", "--help"),
             CliConfig.default
@@ -87,6 +93,8 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             !fromRelative.directory.isAbsolute,
             fromRelative.directory.toAbsolutePath.normalize() == dir,
             fromAbsolute.directory == dir,
+            withQuiet == CommandDirective
+              .userDefined(Nil, ((false, true), fromAbsolute)),
             help match {
               case CommandDirective.BuiltIn(_) => true
               case _                           => false
@@ -99,6 +107,44 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             text.contains("default browser")
           )
         }
+      }
+    },
+    test("rejects a second directory before publishing or opening a report") {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        for {
+          _ <- write(target, oldHtml)
+          _ <- write(dir.resolve(inputName), xml)
+          extraDir <- ZIO.attemptBlockingIO(
+            Files.createDirectory(dir.resolve("extra"))
+          )
+          opens <- Ref.make(0)
+          exitCode <- Ref.make(Option.empty[ExitCode])
+          app = CliApp.make(Main.Name, Main.Version, text(""), Main.atbp) {
+            case (_, command: Dmarc) =>
+              command.runWith(
+                _ => opens.update(_ + 1),
+                DmarcInputs.list,
+                DmarcPublication.live
+              )
+            case (_, command) => command.execute
+          }
+          args = List("--quiet", "dmarc", dir.toString, extraDir.toString)
+          _ <- Main.runWithDmarcArgumentCheck(
+            args,
+            app.run(args),
+            code => exitCode.set(Some(code))
+          )
+          exit <- exitCode.get
+          diagnostics <- TestConsole.outputErr
+          contents <- ZIO.attemptBlockingIO(Files.readAllBytes(target))
+          calls <- opens.get
+        } yield assertTrue(
+          exit.exists(_.code != 0),
+          diagnostics.exists(_.contains("Usage: atbp dmarc [<directory>]")),
+          contents.sameElements(oldHtml.getBytes(UTF_8)),
+          calls == 0
+        )
       }
     },
     test(

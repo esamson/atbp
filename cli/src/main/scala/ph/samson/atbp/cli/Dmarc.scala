@@ -48,6 +48,9 @@ case class Dmarc(directory: Path) extends ToolCommand {
 }
 
 object Dmarc {
+  private[cli] val extraArgumentUsage =
+    "Expected at most one directory. Usage: atbp dmarc [<directory>]"
+
   private val directory =
     (Args.text(
       "directory"

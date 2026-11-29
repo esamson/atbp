@@ -16,7 +16,7 @@ private[dmarc] object DmarcCoverage {
 
   def receivers(counted: Vector[DmarcReport]): Vector[Receiver] =
     counted
-      .groupBy(report => (report.policyDomain, report.receiver))
+      .groupBy(report => (report.policyDomainKey, report.receiver))
       .iterator
       .map { case ((domain, receiver), reports) =>
         Receiver(
@@ -37,7 +37,7 @@ private[dmarc] object DmarcCoverage {
     counted.iterator
       .flatMap(report =>
         report.rows.iterator.map(row =>
-          (report.policyDomain, row.sourceIp) -> BigInt(row.count)
+          (report.policyDomainKey, row.sourceIp) -> BigInt(row.count)
         )
       )
       .toVector

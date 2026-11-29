@@ -270,8 +270,14 @@ object DmarcHtml {
       val rows = duplicates
         .map { counted =>
           val report = counted.report
-          val sources =
-            counted.sources.map(source => escape(source.displayName))
+          val showDomain =
+            counted.sources.exists(_.policyDomain != report.policyDomain)
+          val sources = counted.sources.map { evidence =>
+            renderEvidenceSource(
+              evidence.source,
+              Option.when(showDomain)(evidence.policyDomain)
+            )
+          }
           s"""<tr><td>${escape(report.receiver)}</td><td>${escape(
               report.policyDomain
             )}</td>
@@ -310,6 +316,7 @@ object DmarcHtml {
     val candidates = dispute.candidates
     val reports = candidates.map(_.report)
     val report = dispute.report
+    val showDomain = reports.exists(_.policyDomain != report.policyDomain)
     val commonRows = candidates.tail.foldLeft(candidates.head.rowCounts) {
       (common, candidate) =>
         common.filter { case (row, occurrences) =>
@@ -350,11 +357,14 @@ object DmarcHtml {
       .mkString
     val rows = candidates
       .map { candidate =>
-        val sources = escape(candidate.report.source.displayName)
+        val source = renderEvidenceSource(
+          candidate.report.source,
+          Option.when(showDomain)(candidate.report.policyDomain)
+        )
         val evidence = columns
           .map(column => s"<td>${column.render(candidate)}</td>")
           .mkString
-        s"<tr><td>$sources</td><td>${candidate.observations}</td>$evidence</tr>"
+        s"<tr><td>$source</td><td>${candidate.observations}</td>$evidence</tr>"
       }
       .mkString("\n")
     s"""<table>
@@ -365,6 +375,13 @@ object DmarcHtml {
        |  <tbody>$rows</tbody>
        |</table>""".stripMargin
   }
+
+  private def renderEvidenceSource(
+      source: ReportSource,
+      policyDomain: Option[String]
+  ): String =
+    escape(source.displayName) +
+      policyDomain.fold("")(domain => s" (${escape(domain)})")
 
   private def renderRowEvidence(row: DmarcRow, occurrences: Int): String = {
     val alignment =

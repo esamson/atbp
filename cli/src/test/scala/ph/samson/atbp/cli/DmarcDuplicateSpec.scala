@@ -230,6 +230,53 @@ object DmarcDuplicateSpec extends ZIOSpecDefault {
         )
       }
     },
+    test("counts equivalent copies with policy-domain case variants once") {
+      withDirectory { dir =>
+        val lower = candidate("domain-copy", 3, "none", "test")
+        val upper = lower.replace(
+          "<domain>example.test</domain><p>",
+          "<domain>EXAMPLE.TEST</domain><p>"
+        )
+        for {
+          first <- parse(dir, "lower.xml", lower)
+          second <- parse(dir, "upper.xml", upper)
+          html = DmarcHtml.render(Seq(first, second))
+        } yield assertTrue(
+          total(html, "Reports", "1"),
+          total(html, "Observations", "3"),
+          html.contains("Duplicate reports counted once"),
+          html.contains("lower.xml (example.test)"),
+          html.contains("upper.xml (EXAMPLE.TEST)"),
+          !html.contains("Disputed reports")
+        )
+      }
+    },
+    test(
+      "disputes copies with policy-domain case variants and different counts"
+    ) {
+      withDirectory { dir =>
+        val reportId = "domain-case-dispute"
+        val lower = candidate(reportId, 3, "none", "test")
+        val upper = lower
+          .replace(
+            "<domain>example.test</domain><p>",
+            "<domain>EXAMPLE.TEST</domain><p>"
+          )
+          .replace("<count>3</count>", "<count>4</count>")
+        for {
+          first <- parse(dir, "lower.xml", lower)
+          second <- parse(dir, "upper.xml", upper)
+          html = DmarcHtml.render(Seq(first, second))
+        } yield assertTrue(
+          total(html, "Reports", "0"),
+          total(html, "Observations", "0"),
+          html.contains("Disputed reports"),
+          html.sliding(reportId.length).count(_ == reportId) == 1,
+          html.contains("<td>lower.xml (example.test)</td><td>3</td>"),
+          html.contains("<td>upper.xml (EXAMPLE.TEST)</td><td>4</td>")
+        )
+      }
+    },
     test(
       "treats the same report ID under a different receiver or policy domain independently"
     ) {

@@ -183,6 +183,42 @@ object DmarcCoverageSpec extends ZIOSpecDefault {
       }
     },
     test(
+      "combines receiver coverage and IP volumes for policy-domain case variants"
+    ) {
+      val upper = firstWindow
+        .replace("aster-first", "aster-uppercase")
+        .replace(
+          "<domain>example.test</domain>",
+          "<domain>EXAMPLE.TEST</domain>"
+        )
+      render("lower.xml" -> firstWindow, "upper.xml" -> upper).map { html =>
+        assertTrue(
+          tableRows(html, "Receiver coverage") == Vector(
+            Vector(
+              "example.test",
+              "Aster &amp; Co.",
+              "2025-01-01T00:00:00Z",
+              "2025-01-02T00:00:00Z",
+              "2",
+              "24",
+              "22",
+              "91.7%"
+            )
+          ),
+          tableRows(html, "Source IP volumes") == Vector(
+            Vector("example.test", "192.0.2.10", "18"),
+            Vector("example.test", "192.0.2.20", "6")
+          ),
+          tableRows(html, "Published policies and observed dispositions")
+            .map(cells => cells(4) -> cells.head)
+            .toMap == Map(
+            "aster-first" -> "example.test",
+            "aster-uppercase" -> "EXAMPLE.TEST"
+          )
+        )
+      }
+    },
+    test(
       "attributes policy changes and differing dispositions to receivers and UTC windows"
     ) {
       render(

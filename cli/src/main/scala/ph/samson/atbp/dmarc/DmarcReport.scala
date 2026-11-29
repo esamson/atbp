@@ -1,6 +1,7 @@
 package ph.samson.atbp.dmarc
 
 import java.time.Instant
+import java.util.Locale
 
 case class ReportSource(fileName: String, memberName: Option[String]) {
   def displayName: String =
@@ -27,7 +28,10 @@ case class DmarcReport(
     end: Instant,
     publishedPolicy: Vector[DmarcField],
     rows: Vector[DmarcRow]
-)
+) {
+  private[dmarc] val policyDomainKey: String =
+    policyDomain.toLowerCase(Locale.ROOT)
+}
 
 case class DmarcRow(
     sourceIp: String,

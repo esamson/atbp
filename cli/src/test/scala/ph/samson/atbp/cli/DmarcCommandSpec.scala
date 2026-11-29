@@ -255,6 +255,37 @@ object DmarcCommandSpec extends ZIOSpecDefault {
         )
       }
     },
+    test(
+      "rejects metadata-only feedback before replacing or opening a report"
+    ) {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        val source = "metadata-only.xml"
+        for {
+          _ <- write(target, oldHtml)
+          _ <- write(
+            dir.resolve(source),
+            xml.replaceFirst("(?s)<record>.*?</record>", "")
+          )
+          opens <- Ref.make(0)
+          exit <- runAndCaptureExit(
+            runWith(dir, _ => opens.update(_ + 1), DmarcPublication.live)
+          )
+          logs <- ZTestLogger.logOutput
+          contents <- ZIO.attemptBlockingIO(Files.readAllBytes(target))
+          calls <- opens.get
+          output <- TestConsole.output
+        } yield assertTrue(
+          exit.exists(_.code != 0),
+          logs.exists(
+            _.message().contains(s"$source: missing feedback/record")
+          ),
+          contents.sameElements(oldHtml.getBytes(UTF_8)),
+          calls == 0,
+          output.isEmpty
+        )
+      }
+    },
     test("rejects a missing directory component before a parent reference") {
       withDirectory { dir =>
         val target = dir.resolve("dmarc-report.html")

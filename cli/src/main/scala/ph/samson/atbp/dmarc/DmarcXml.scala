@@ -109,6 +109,7 @@ object DmarcXml {
               row <- parseRow(record)
             } yield parsedRows :+ row
         }
+      _ <- Either.cond(rows.nonEmpty, (), "missing feedback/record")
     } yield DmarcReport(
       source,
       receiver,

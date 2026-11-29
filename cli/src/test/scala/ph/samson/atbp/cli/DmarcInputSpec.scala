@@ -102,6 +102,11 @@ object DmarcInputSpec extends ZIOSpecDefault {
           )
           _ <- plain(dir.resolve("malformed.xml"), "<feedback>")
           _ <- plain(dir.resolve("corrupt.zip"), "This is not a ZIP archive.")
+          _ <- plain(
+            dir.resolve("metadata-only.xml"),
+            report("metadata-only", 1)
+              .replaceFirst("(?s)<record>.*?</record>", "")
+          )
           opened <- Ref.make(Option.empty[String])
           _ <- Dmarc(dir).runWith(
             uri =>
@@ -115,17 +120,22 @@ object DmarcInputSpec extends ZIOSpecDefault {
           entries <- ZIO.attemptBlockingIO(File(dir).list.map(_.name).toSet)
         } yield assertTrue(
           html.contains("Partial results"),
+          html.contains("<th scope=\"row\">Reports</th><td>2</td>"),
           html.contains("<th scope=\"row\">Observations</th><td>5</td>"),
           html.contains("mixed.zip!/bad&lt;&amp;&gt;.xml"),
           html.contains("mixed.zip!/nested/last.xml"),
           html.contains("malformed.xml"),
           html.contains("corrupt.zip"),
+          html.contains(
+            "<td>metadata-only.xml</td><td>missing feedback/record</td>"
+          ),
           html.contains("<th scope=\"col\">Reason</th>"),
           !html.contains("notes.txt"),
           entries == Set(
             "mixed.zip",
             "malformed.xml",
             "corrupt.zip",
+            "metadata-only.xml",
             "dmarc-report.html"
           )
         )

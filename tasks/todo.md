@@ -57,7 +57,7 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 ### Report input
 
-- [ ] **9. Reject metadata-only feedback.** In DmarcXml require at least one record. In DmarcInputSpec and DmarcCommandSpec, a recordless XML alone must preserve old HTML and fail before launch. Beside usable input it must produce partial results, name the source and missing record, and contribute zero reports. Run `sbt --client "cli/testOnly *DmarcInputSpec *DmarcCommandSpec"`.
+- [x] **9. Reject metadata-only feedback.** In DmarcXml require at least one record. In DmarcInputSpec and DmarcCommandSpec, a recordless XML alone must preserve old HTML and fail before launch. Beside usable input it must produce partial results, name the source and missing record, and contribute zero reports. Run `sbt --client "cli/testOnly *DmarcInputSpec *DmarcCommandSpec"`.
 - [ ] **10. Bound ZIP metadata before indexing.** Update DmarcInputs and DmarcInputSpec. Use a small injected limit and synthetic archives at and above it. Verify bounded metadata reads or rejection before eager index construction, the limiting diagnostic, and successful processing of a later file. Retain the completed-member, corrupt-member, ignored-entry and expanded-byte boundary cases. Run `sbt --client "cli/testOnly *DmarcInputSpec"`.
 - [ ] **Input checkpoint.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Inspect a mixed-directory result for selected counts, skipped sources and reasons.
 

@@ -218,6 +218,28 @@ object DmarcCoverageSpec extends ZIOSpecDefault {
         )
       }
     },
+    test("combines distinct reports' IPv6 volumes across address spellings") {
+      val compressed = report(
+        "Aster Receiver",
+        "example.test",
+        "ipv6-compressed",
+        1735689600L,
+        1735776000L,
+        "<p>none</p>",
+        row("2001:db8::1", 3, "pass", "fail", "")
+      )
+      val expanded = compressed
+        .replace("ipv6-compressed", "ipv6-expanded")
+        .replace("2001:db8::1", "2001:0DB8:0:0:0:0:0:1")
+      render("compressed.xml" -> compressed, "expanded.xml" -> expanded).map {
+        html =>
+          assertTrue(
+            tableRows(html, "Source IP volumes") == Vector(
+              Vector("example.test", "2001:db8:0:0:0:0:0:1", "6")
+            )
+          )
+      }
+    },
     test(
       "attributes policy changes and differing dispositions to receivers and UTC windows"
     ) {

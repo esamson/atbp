@@ -37,7 +37,7 @@ private[dmarc] object DmarcCoverage {
     counted.iterator
       .flatMap(report =>
         report.rows.iterator.map(row =>
-          (report.policyDomainKey, row.sourceIp) -> BigInt(row.count)
+          (report.policyDomainKey, row.sourceIpKey) -> BigInt(row.count)
         )
       )
       .toVector

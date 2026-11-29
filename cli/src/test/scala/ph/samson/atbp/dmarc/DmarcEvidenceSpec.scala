@@ -132,6 +132,50 @@ object DmarcEvidenceSpec extends ZIOSpecDefault {
         )
       }
     },
+    test("shows original IPv6 spellings only for rows that disagree") {
+      val compressed = report(
+        "Bramble Receiver",
+        "ipv6-count-dispute",
+        1740787200L,
+        1740873600L,
+        row("2001:db8::1", 3, "fail", "fail", ""),
+        row("2001:db8::fe", 11, "fail", "fail", "")
+      )
+      val expanded = compressed
+        .replace(
+          "2001:db8::1</source_ip><count>3",
+          "2001:0DB8:0:0:0:0:0:1</source_ip><count>4"
+        )
+        .replace("2001:db8::fe", "2001:0DB8:0:0:0:0:0:FE")
+      val originalAddress =
+        compressed.replace("ipv6-count-dispute", "ipv6-address-dispute")
+      val changedAddress =
+        originalAddress.replace("2001:db8::1", "2001:0DB8:0:0:0:0:0:2")
+      render(
+        ReportSource("count-compressed.xml") -> compressed,
+        ReportSource("count-expanded.xml") -> expanded,
+        ReportSource("original-address.xml") -> originalAddress,
+        ReportSource("changed-address.xml") -> changedAddress
+      ).map { html =>
+        assertTrue(
+          html.contains("Disputed reports"),
+          html.contains(
+            "<td>count-compressed.xml</td><td>14</td><td><ul><li>2001:db8::1, 3 observations"
+          ),
+          html.contains(
+            "<td>count-expanded.xml</td><td>15</td><td><ul><li>2001:0DB8:0:0:0:0:0:1, 4 observations"
+          ),
+          html.contains(
+            "<td>original-address.xml</td><td>14</td><td><ul><li>2001:db8::1, 3 observations"
+          ),
+          html.contains(
+            "<td>changed-address.xml</td><td>14</td><td><ul><li>2001:0DB8:0:0:0:0:0:2, 3 observations"
+          ),
+          !html.contains("2001:db8::fe"),
+          !html.contains("2001:0DB8:0:0:0:0:0:FE")
+        )
+      }
+    },
     test(
       "keeps source and UTC window attribution and shows escaped and missing raw details"
     ) {

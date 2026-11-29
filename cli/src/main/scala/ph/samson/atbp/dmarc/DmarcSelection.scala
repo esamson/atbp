@@ -36,7 +36,8 @@ private[dmarc] object DmarcSelection {
       if (ordered.size == 1) Right(counted)
       else {
         val candidates = ordered.map { report =>
-          val rowCounts = report.rows.groupMapReduce(identity)(_ => 1)(_ + _)
+          val rowCounts =
+            report.rows.groupMapReduce(_.comparisonKey)(_ => 1)(_ + _)
           Candidate(report, rowCounts)
         }
         val first = candidates.head

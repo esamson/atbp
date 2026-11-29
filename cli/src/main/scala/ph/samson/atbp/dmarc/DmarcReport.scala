@@ -1,7 +1,10 @@
 package ph.samson.atbp.dmarc
 
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.time.Instant
 import java.util.Locale
+import scala.util.Try
 
 case class ReportSource(fileName: String, memberName: Option[String]) {
   def displayName: String =
@@ -44,6 +47,21 @@ case class DmarcRow(
     rawDkim: Vector[Vector[DmarcField]],
     rawSpf: Vector[Vector[DmarcField]]
 ) {
+  private[dmarc] lazy val sourceIpKey: String =
+    if (sourceIp.contains(':') && !sourceIp.contains('%')) {
+      Try(Inet6Address.ofLiteral(sourceIp)).fold(
+        _ => sourceIp,
+        {
+          // The JDK represents IPv4-mapped IPv6 literals as IPv4 addresses.
+          case mapped: Inet4Address => s"::ffff:${mapped.getHostAddress}"
+          case address              => address.getHostAddress
+        }
+      )
+    } else sourceIp
+
+  private[dmarc] def comparisonKey: DmarcRow =
+    if (sourceIp == sourceIpKey) this else copy(sourceIp = sourceIpKey)
+
   def alignment: Alignment = (alignedDkim, alignedSpf) match {
     case (true, true)   => Alignment.Both
     case (false, true)  => Alignment.SpfOnly

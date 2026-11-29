@@ -277,6 +277,26 @@ object DmarcDuplicateSpec extends ZIOSpecDefault {
         )
       }
     },
+    test("counts copies with equivalent IPv6 spellings once") {
+      withDirectory { dir =>
+        val compressed = candidate("ipv6-copy", 3, "none", "test")
+          .replace("192.0.2.10", "2001:db8::1")
+        val expanded =
+          compressed.replace("2001:db8::1", "2001:0DB8:0:0:0:0:0:1")
+        for {
+          first <- parse(dir, "compressed.xml", compressed)
+          second <- parse(dir, "expanded.xml", expanded)
+          html = DmarcHtml.render(Seq(first, second))
+        } yield assertTrue(
+          total(html, "Reports", "1"),
+          total(html, "Observations", "3"),
+          html.contains("Duplicate reports counted once"),
+          html.contains("compressed.xml"),
+          html.contains("expanded.xml"),
+          !html.contains("Disputed reports")
+        )
+      }
+    },
     test(
       "treats the same report ID under a different receiver or policy domain independently"
     ) {

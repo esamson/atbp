@@ -342,10 +342,13 @@ object DmarcHtml {
         EvidenceColumn(
           "Counted rows differ",
           candidate => {
-            val differingRows =
-              candidate.report.rows.distinct.filterNot(commonRows.contains)
-            val evidence = differingRows.map(row =>
-              renderRowEvidence(row, candidate.rowCounts(row))
+            val differingRows = candidate.report.rows.filterNot(row =>
+              commonRows.contains(row.comparisonKey)
+            )
+            val rawCounts =
+              differingRows.groupMapReduce(identity)(_ => 1)(_ + _)
+            val evidence = differingRows.distinct.map(row =>
+              renderRowEvidence(row, rawCounts(row))
             )
             renderList(evidence)
           }

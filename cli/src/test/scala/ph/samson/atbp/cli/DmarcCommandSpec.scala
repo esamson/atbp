@@ -44,7 +44,9 @@ object DmarcCommandSpec extends ZIOSpecDefault {
   private def withDirectory(use: Path => Task[TestResult]): Task[TestResult] =
     ZIO.acquireReleaseWith(
       ZIO.attemptBlocking(File.newTemporaryDirectory("dmarc reports "))
-    )(file => ZIO.attemptBlocking(file.delete()).orDie)(dir => use(dir.path))
+    )(file => ZIO.attemptBlocking(file.delete()).orDie)(dir =>
+      ZIO.attemptBlockingIO(dir.path.toRealPath()).flatMap(use)
+    )
 
   private def write(path: Path, content: String): Task[Unit] =
     ZIO.attemptBlockingIO(Files.writeString(path, content, UTF_8)).unit
@@ -250,6 +252,75 @@ object DmarcCommandSpec extends ZIOSpecDefault {
           result == oldHtml,
           output.isEmpty,
           calls == 0
+        )
+      }
+    },
+    test("rejects a missing directory component before a parent reference") {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        val requested = dir.resolve("missing").resolve("..")
+        for {
+          _ <- write(target, oldHtml)
+          _ <- write(dir.resolve(inputName), xml)
+          command <- parse(requested.toString)
+          opens <- Ref.make(0)
+          exit <- runAndCaptureExit(
+            command.runWith(
+              _ => opens.update(_ + 1),
+              DmarcInputs.list,
+              DmarcPublication.live
+            )
+          )
+          logs <- ZTestLogger.logOutput
+          contents <- ZIO.attemptBlockingIO(Files.readAllBytes(target))
+          calls <- opens.get
+          output <- TestConsole.output
+        } yield assertTrue(
+          exit.exists(_.code != 0),
+          logs.exists(_.message().contains(requested.toString)),
+          contents.sameElements(oldHtml.getBytes(UTF_8)),
+          calls == 0,
+          output.isEmpty
+        )
+      }
+    },
+    test("uses the filesystem parent of a symlink target") {
+      withDirectory { dir =>
+        val lexicalOutput = dir.resolve("dmarc-report.html")
+        for {
+          _ <- write(lexicalOutput, oldHtml)
+          _ <- write(dir.resolve(inputName), xml)
+          parent <- ZIO.attemptBlockingIO(
+            Files.createDirectory(dir.resolve("target parent"))
+          )
+          child <- ZIO.attemptBlockingIO(
+            Files.createDirectory(parent.resolve("target child"))
+          )
+          link <- ZIO.attemptBlockingIO(
+            Files.createSymbolicLink(dir.resolve("link"), child)
+          )
+          target = parent.resolve("dmarc-report.html")
+          _ <- write(target, oldHtml)
+          _ <- write(
+            parent.resolve(inputName),
+            xml.replace("<count>5", "<count>12")
+          )
+          command <- parse(link.resolve("..").toString)
+          opens <- Ref.make(Vector.empty[URI])
+          _ <- command.runWith(
+            uri => opens.update(_ :+ uri),
+            DmarcInputs.list,
+            DmarcPublication.live
+          )
+          contents <- read(target)
+          lexicalContents <- read(lexicalOutput)
+          opened <- opens.get
+          output <- TestConsole.output
+        } yield assertTrue(
+          contents.contains("<th scope=\"row\">Observations</th><td>12</td>"),
+          lexicalContents == oldHtml,
+          opened == Vector(target.toUri),
+          output.toVector == Vector(s"$target\n")
         )
       }
     },

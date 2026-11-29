@@ -52,8 +52,8 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 ### Command input
 
 - [x] **7. Reject extra positional arguments.** In Dmarc and DmarcCommandSpec, exercise the registered CLI with two directory arguments, a valid report in the first directory and seeded HTML. Require a usage diagnostic, nonzero exit, identical old bytes and zero opens. Cover the default and a single path with spaces. Run `sbt --client "cli/testOnly *DmarcCommandSpec"`.
-- [ ] **8. Resolve directories using filesystem semantics.** In Dmarc.runWith, resolve the supplied directory before scanning. Test a missing component followed by `..` against a parent containing usable input and old HTML. Require failure, preserved bytes and zero opens. Also test a directory symlink followed by `..` where lexical and filesystem parents differ. Verify that only the filesystem parent receives the report and printed URI resolves to it. Run `sbt --client "cli/testOnly *DmarcCommandSpec"`.
-- [ ] **Command checkpoint.** Exercise both invalid invocations through the executable with a controlled opener. Check exit status, diagnostics, prior output and opener calls.
+- [x] **8. Resolve directories using filesystem semantics.** In Dmarc.runWith, resolve the supplied directory before scanning. Test a missing component followed by `..` against a parent containing usable input and old HTML. Require failure, preserved bytes and zero opens. Also test a directory symlink followed by `..` where lexical and filesystem parents differ. Verify that only the filesystem parent receives the report and printed URI resolves to it. Run `sbt --client "cli/testOnly *DmarcCommandSpec"`.
+- [x] **Command checkpoint.** Exercise both invalid invocations through the executable with a controlled opener. Check exit status, diagnostics, prior output and opener calls.
 
 ### Report input
 

@@ -30,10 +30,17 @@ case class Dmarc(directory: Path) extends ToolCommand {
       publication: DmarcPublication.Operations
   ): Task[Unit] =
     for {
-      absoluteDirectory <- ZIO.attempt(directory.toAbsolutePath.normalize())
-      inputs <- DmarcInputs.read(absoluteDirectory, listInputs)
+      resolvedDirectory <- ZIO
+        .attemptBlockingIO(directory.toRealPath())
+        .mapError(error =>
+          new IOException(
+            s"Could not resolve directory $directory: ${error.getMessage}",
+            error
+          )
+        )
+      inputs <- DmarcInputs.read(resolvedDirectory, listInputs)
       output <- DmarcPublication.publish(
-        absoluteDirectory,
+        resolvedDirectory,
         DmarcHtml.render(inputs.reports, inputs.skipped),
         publication
       )

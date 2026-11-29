@@ -32,3 +32,21 @@ Review a plain report through the CLI after task 2, review a mixed directory aft
   In task 3, choose explicit production limits for expanded bytes per input/member, cumulative expanded bytes per archive and ZIP entry count. Check limits while reading and test their boundaries with small injected values.
 
 - **Publication.** Write and close a temporary file in the output directory, then atomically replace `dmarc-report.html`. If writing or replacement fails, preserve the previous report, remove the temporary file, explain the failure and exit nonzero before launching the browser. After successful replacement, print the absolute path and open its file URI. A browser failure leaves the published file available at that path.
+
+## Follow-up plan for the seven required review changes
+
+The V1 implementation above is complete. The follow-up applies the same [source spec](../SPEC.md) and uses the numbered regression cases in the [checklist](todo.md#required-review-changes). Each task starts with a synthetic case that exposes the reviewed behavior and ends at the observable CLI or HTML result.
+
+| Phase | Task | Implementation boundary | Dependency |
+| --- | --- | --- | --- |
+| Command input | 7. Reject surplus arguments | Validate the complete DMARC positional argument list at dispatch. | Existing command |
+| Command input | 8. Resolve the requested directory | Resolve the original path through the filesystem before listing or publishing. | Independent of 7, shares command tests |
+| Report input | 9. Reject recordless reports | Return a parse failure through the existing per-source diagnostic path. | Existing XML reader |
+| Report input | 10. Bound ZIP metadata | Bound directory metadata work before eager indexing or use bounded traversal. | Existing archive reader |
+| Aggregation | 11. Unify policy-domain identity | Use a locale-independent comparison key for selection and coverage. Preserve reported spelling in source evidence. | Existing selection and coverage |
+| Aggregation | 12. Unify source-IP identity | Compare locally parsed literal addresses in row equality and source volumes. Carry original evidence into dispute rendering. | Shares selection and coverage with 11. Land after 11. |
+| Publication | 13. Return after browser handoff | Use a Linux desktop launch API that reports acceptance or failure independently of browser lifetime. | Existing publish, print and open sequence |
+
+Tasks 7–8 share the registered command entry point. Tasks 9–10 converge on the skipped-input result. Tasks 11–12 share the keys used by duplicate selection, dispute evidence and coverage. Task 13 can be tested independently using a controlled launcher. Run integration checkpoints after each phase.
+
+For task 10, distinguish a metadata-budget failure before any member opens from an entry or expansion limit reached after processing begins. Keep completed reports in the latter case. Account for metadata sizes before allocating an index and keep existing member isolation, checksum validation and expansion budgets. For task 13, verify the chosen API on a Linux desktop. Process creation alone cannot confirm that a desktop handler accepted the URI.

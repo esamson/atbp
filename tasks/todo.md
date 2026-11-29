@@ -46,3 +46,28 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 - [x] **Final checkpoint.** Run `sbt --client "cli/test"` with only synthetic fixtures available. On a desktop, use the newly built CLI to run `atbp dmarc reports/` against synthetic reports and confirm the default browser opens the file at the printed path. Review its summary and trace one failure to its input.
 - [x] **Before each Scala commit**, stage all intended files including new sources, run `sbt --client fixup && git status`, stage any intended changes and repeat until fixup succeeds and the same status check shows no outstanding work for the commit. Include its formatting in that commit. Follow [AGENTS.md](../AGENTS.md) for build-definition edits.
+
+## Required review changes
+
+### Command input
+
+- [ ] **7. Reject extra positional arguments.** In Dmarc and DmarcCommandSpec, exercise the registered CLI with two directory arguments, a valid report in the first directory and seeded HTML. Require a usage diagnostic, nonzero exit, identical old bytes and zero opens. Cover the default and a single path with spaces. Run `sbt --client "cli/testOnly *DmarcCommandSpec"`.
+- [ ] **8. Resolve directories using filesystem semantics.** In Dmarc.runWith, resolve the supplied directory before scanning. Test a missing component followed by `..` against a parent containing usable input and old HTML. Require failure, preserved bytes and zero opens. Also test a directory symlink followed by `..` where lexical and filesystem parents differ. Verify that only the filesystem parent receives the report and printed URI resolves to it. Run `sbt --client "cli/testOnly *DmarcCommandSpec"`.
+- [ ] **Command checkpoint.** Exercise both invalid invocations through the executable with a controlled opener. Check exit status, diagnostics, prior output and opener calls.
+
+### Report input
+
+- [ ] **9. Reject metadata-only feedback.** In DmarcXml require at least one record. In DmarcInputSpec and DmarcCommandSpec, a recordless XML alone must preserve old HTML and fail before launch. Beside usable input it must produce partial results, name the source and missing record, and contribute zero reports. Run `sbt --client "cli/testOnly *DmarcInputSpec *DmarcCommandSpec"`.
+- [ ] **10. Bound ZIP metadata before indexing.** Update DmarcInputs and DmarcInputSpec. Use a small injected limit and synthetic archives at and above it. Verify bounded metadata reads or rejection before eager index construction, the limiting diagnostic, and successful processing of a later file. Retain the completed-member, corrupt-member, ignored-entry and expanded-byte boundary cases. Run `sbt --client "cli/testOnly *DmarcInputSpec"`.
+- [ ] **Input checkpoint.** Run `sbt --client "cli/testOnly *Dmarc*Spec"`. Inspect a mixed-directory result for selected counts, skipped sources and reasons.
+
+### Aggregation
+
+- [ ] **11. Count a policy domain consistently across case variants.** Update DmarcSelection and DmarcCoverage. Two equivalent three-observation copies for example.test and EXAMPLE.TEST must show one report, three observations and both filenames. Changing a count must create one dispute. Distinct IDs from the same receiver across those spellings must share one coverage group and combine their IP volumes. Run `sbt --client "cli/testOnly *DmarcDuplicateSpec *DmarcCoverageSpec"`.
+- [ ] **12. Count IPv6 spelling variants as one address.** Update row comparison, dispute evidence and coverage together. In distinct reports, compressed and expanded spellings of the same IPv6 address with three observations each must produce one six-observation volume row. In equivalent copies they must yield one three-observation report. A different count or address must still produce a dispute with both candidates’ evidence. Use literal parsing with no DNS lookup. Run `sbt --client "cli/testOnly *DmarcDuplicateSpec *DmarcCoverageSpec *DmarcEvidenceSpec"`.
+- [ ] **Aggregation checkpoint.** Run the DMARC suites and reconcile a synthetic directory containing case variants, IPv6 variants and one disputed identity across summary, coverage and evidence tables.
+
+### Publication
+
+- [ ] **13. Finish after Linux browser handoff.** Update DmarcPublication and command/publication tests. With a controlled launcher that acknowledges the URI and keeps the viewer alive, assert the CLI finishes while the viewer is still open. Verify that immediate launch rejection returns nonzero and leaves the completed file at the already printed path. Run `sbt --client "cli/testOnly *Dmarc*Spec"`.
+- [ ] **Final checkpoint.** Run `sbt --client "cli/test"`. On a Linux desktop, run the built CLI with synthetic reports and confirm the printed file opens in the default browser and the shell prompt returns while the report remains visible. Follow the repository staging and fixup loop for every Scala commit.

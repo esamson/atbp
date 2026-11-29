@@ -3,6 +3,7 @@ package ph.samson.atbp.cli
 import better.files.File
 import ph.samson.atbp.dmarc.DmarcInputs
 import ph.samson.atbp.dmarc.DmarcPublication
+import zio.Duration
 import zio.ExitCode
 import zio.Ref
 import zio.Task
@@ -18,6 +19,7 @@ import java.net.URI
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import scala.jdk.CollectionConverters.*
 
 object DmarcCommandSpec extends ZIOSpecDefault {
   private val inputName = "fictional report.xml"
@@ -70,6 +72,9 @@ object DmarcCommandSpec extends ZIOSpecDefault {
       publication: DmarcPublication.Operations
   ): Task[Unit] =
     Dmarc(directory).runWith(opener, DmarcInputs.list, publication)
+
+  private def shell(script: String): Task[Process] =
+    ZIO.attemptBlockingIO(new ProcessBuilder("sh", "-c", script).start())
 
   override def spec = suite("DMARC command")(
     test("registers the command with an optional directory and useful help") {
@@ -195,7 +200,59 @@ object DmarcCommandSpec extends ZIOSpecDefault {
       }
     },
     test(
-      "returns a nonzero exit after the browser fails and keeps the printed HTML"
+      "finishes after the Linux desktop handoff while the viewer remains open"
+    ) {
+      withDirectory { dir =>
+        val target = dir.resolve("dmarc-report.html")
+        ZIO.acquireReleaseWith(shell("exec sleep 30"))(viewer =>
+          ZIO.succeed(viewer.destroyForcibly()).unit
+        ) { viewer =>
+          for {
+            _ <- write(dir.resolve(inputName), xml)
+            handedOff <- Ref.make(Vector.empty[(List[String], Vector[String])])
+            opener = (uri: URI) =>
+              DmarcPublication.openLinuxBrowser(
+                uri,
+                builder =>
+                  builder.command().asScala.toList match {
+                    case "xdg-settings" :: _ =>
+                      shell("printf 'example.viewer.desktop\\n'")
+                    case command @ ("gtk-launch" :: _) =>
+                      TestConsole.output.flatMap(output =>
+                        handedOff.update(_ :+ (command, output.toVector))
+                      ) *> shell("exit 0")
+                    case _ => ZIO.succeed(viewer)
+                  }
+              )
+            completed <- Live.withLive(
+              runWith(dir, opener, DmarcPublication.live)
+            )(
+              _.timeout(Duration.fromSeconds(3))
+            )
+            handoffs <- handedOff.get
+            result <- read(target)
+            alive <- ZIO.succeed(viewer.isAlive)
+          } yield assertTrue(
+            completed.nonEmpty,
+            alive,
+            handoffs == Vector(
+              (
+                List(
+                  "gtk-launch",
+                  "--",
+                  "example.viewer.desktop",
+                  target.toUri.toASCIIString
+                ),
+                Vector(s"$target\n")
+              )
+            ),
+            result.trim.endsWith("</html>")
+          )
+        }
+      }
+    },
+    test(
+      "returns a nonzero exit after Linux desktop rejection and keeps the printed HTML"
     ) {
       withDirectory { dir =>
         val target = dir.resolve("dmarc-report.html")
@@ -204,17 +261,24 @@ object DmarcCommandSpec extends ZIOSpecDefault {
           exit <- runAndCaptureExit(
             runWith(
               dir,
-              _ => ZIO.fail(new IOException("synthetic browser failure")),
+              uri =>
+                DmarcPublication.openLinuxBrowser(
+                  uri,
+                  builder =>
+                    if (builder.command().getFirst == "xdg-settings")
+                      shell("printf 'example.viewer.desktop\\n'")
+                    else shell("exit 6")
+                ),
               DmarcPublication.live
             )
           )
           output <- TestConsole.output
-          logs <- ZTestLogger.logOutput
+          logs <- ZTestLogger.logOutput.map(_.map(_.message()))
           result <- read(target)
         } yield assertTrue(
           exit.exists(_.code != 0),
           output.toVector == Vector(s"$target\n"),
-          logs.exists(_.message().contains("synthetic browser failure")),
+          logs.exists(_.contains("gtk-launch exited with status 6")),
           result.contains("Fictional Réceiver")
         )
       }

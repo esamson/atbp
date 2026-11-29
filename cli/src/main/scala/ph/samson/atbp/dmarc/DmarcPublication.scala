@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import scala.util.Using
 
 private[atbp] object DmarcPublication {
   case class Operations(
@@ -62,25 +63,54 @@ private[atbp] object DmarcPublication {
 
   def openBrowser(uri: URI): Task[Unit] =
     ZIO.attempt(System.getProperty("os.name")).flatMap { osName =>
-      if (osName.startsWith("Linux")) openWithXdg(uri)
+      if (osName.startsWith("Linux"))
+        openLinuxBrowser(uri, builder => ZIO.attemptBlockingIO(builder.start()))
       else ZIO.attemptBlocking(Desktop.getDesktop.browse(uri))
     }
 
-  private def openWithXdg(uri: URI): Task[Unit] =
-    ZIO.acquireReleaseWith(
-      ZIO.attemptBlockingIO(
-        new ProcessBuilder("xdg-open", uri.toASCIIString)
-          .redirectOutput(ProcessBuilder.Redirect.DISCARD)
-          .redirectError(ProcessBuilder.Redirect.DISCARD)
-          .start()
+  private[atbp] def openLinuxBrowser(
+      uri: URI,
+      start: ProcessBuilder => Task[Process]
+  ): Task[Unit] =
+    for {
+      browser <- runDesktopCommand(
+        new ProcessBuilder("xdg-settings", "get", "default-web-browser"),
+        start
+      )(process =>
+        ZIO.attemptBlockingIO(
+          Using.resource(process.getInputStream) { output =>
+            new String(output.readAllBytes(), UTF_8).trim
+          }
+        )
       )
-    )(process => ZIO.succeed(process.destroy())) { process =>
+      _ <- ZIO
+        .fail(new IOException("No default web browser is configured"))
+        .when(browser.isEmpty)
+      // GTK launches the desktop entry and exits once the launch is accepted.
+      _ <- runDesktopCommand(
+        new ProcessBuilder("gtk-launch", "--", browser, uri.toASCIIString)
+          .redirectOutput(ProcessBuilder.Redirect.DISCARD),
+        start
+      )(_ => ZIO.unit)
+    } yield ()
+
+  private def runDesktopCommand[A](
+      command: ProcessBuilder,
+      start: ProcessBuilder => Task[Process]
+  )(readOutput: Process => Task[A]): Task[A] = {
+    val executable = command.command().getFirst
+    command.redirectError(ProcessBuilder.Redirect.DISCARD)
+    ZIO.acquireReleaseWith(start(command))(process =>
+      ZIO.succeed(process.destroy())
+    ) { process =>
       for {
         _ <- ZIO.attemptBlockingIO(process.getOutputStream.close())
+        output <- readOutput(process)
         status <- ZIO.attemptBlockingInterrupt(process.waitFor())
         _ <- ZIO
-          .fail(new IOException(s"xdg-open exited with status $status"))
+          .fail(new IOException(s"$executable exited with status $status"))
           .when(status != 0)
-      } yield ()
+      } yield output
     }
+  }
 }

@@ -69,5 +69,5 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 ### Publication
 
-- [ ] **13. Finish after Linux browser handoff.** Update DmarcPublication and command/publication tests. With a controlled launcher that acknowledges the URI and keeps the viewer alive, assert the CLI finishes while the viewer is still open. Verify that immediate launch rejection returns nonzero and leaves the completed file at the already printed path. Run `sbt --client "cli/testOnly *Dmarc*Spec"`.
-- [ ] **Final checkpoint.** Run `sbt --client "cli/test"`. On a Linux desktop, run the built CLI with synthetic reports and confirm the printed file opens in the default browser and the shell prompt returns while the report remains visible. Follow the repository staging and fixup loop for every Scala commit.
+- [x] **13. Finish after Linux browser handoff.** Update DmarcPublication and command/publication tests. With a controlled launcher that acknowledges the URI and keeps the viewer alive, assert the CLI finishes while the viewer is still open. Verify that immediate launch rejection returns nonzero and leaves the completed file at the already printed path. Run `sbt --client "cli/testOnly *Dmarc*Spec"`.
+- [x] **Final checkpoint.** Run `sbt --client "cli/test"`. On a Linux desktop, run the built CLI with synthetic reports and confirm the printed file opens in the default browser and the shell prompt returns while the report remains visible. Follow the repository staging and fixup loop for every Scala commit.

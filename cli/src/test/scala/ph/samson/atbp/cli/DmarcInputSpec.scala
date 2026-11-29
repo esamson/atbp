@@ -12,11 +12,14 @@ import zio.ZIO
 import zio.test.*
 
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder.LITTLE_ENDIAN
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import scala.util.Using
 
@@ -62,6 +65,43 @@ object DmarcInputSpec extends ZIOSpecDefault {
 
   private def scan(dir: Path, limits: Limits) =
     DmarcInputs.read(dir, DmarcInputs.list, limits)
+
+  private def addZip64Footer(path: Path, comment: String): Task[Unit] =
+    ZIO.attemptBlockingIO {
+      val original = Files.readAllBytes(path)
+      val legacyOffset = original.length - 22
+      val legacy = ByteBuffer.wrap(original).order(LITTLE_ENDIAN)
+      val count = legacy.getShort(legacyOffset + 10).toLong
+      val size = legacy.getInt(legacyOffset + 12).toLong
+      val offset = legacy.getInt(legacyOffset + 16).toLong
+      val commentBytes = comment.getBytes(UTF_8)
+      val result = ByteBuffer
+        .allocate(original.length + 56 + 20 + commentBytes.length)
+        .order(LITTLE_ENDIAN)
+      result.put(original, 0, legacyOffset)
+      // Add a single-disk ZIP64 end record and locator ahead of the classic footer.
+      result.putInt(0x06064b50).putLong(44).putShort(45).putShort(45)
+      result
+        .putInt(0)
+        .putInt(0)
+        .putLong(count)
+        .putLong(count)
+        .putLong(size)
+        .putLong(offset)
+      result.putInt(0x07064b50).putInt(0).putLong(legacyOffset.toLong).putInt(1)
+      result
+        .putInt(0x06054b50)
+        .putShort(0)
+        .putShort(0)
+        .putShort(-1)
+        .putShort(-1)
+      result
+        .putInt(-1)
+        .putInt(-1)
+        .putShort(commentBytes.length.toShort)
+        .put(commentBytes)
+      Files.write(path, result.array())
+    }.unit
 
   override def spec = suite("DMARC report inputs")(
     test("uses the same alignment and weighted counts for all three formats") {
@@ -164,6 +204,64 @@ object DmarcInputSpec extends ZIOSpecDefault {
           result.skipped.map(_.source.displayName).toSet ==
             Set("big.xml", "big.xml.gz", "mixed.zip!/big.xml"),
           result.skipped.forall(_.reason.contains("byte limit"))
+        )
+      }
+    },
+    test(
+      "accepts exact ZIP metadata and rejects larger metadata before indexing"
+    ) {
+      withDirectory { dir =>
+        val exactName = "record.xml"
+        // One fixed 46-byte central-directory header plus its ASCII filename.
+        val cap = 46 + exactName.length
+        val exact = dir.resolve("a-exact.zip")
+        val oversized = dir.resolve("b-oversized.zip")
+        for {
+          _ <- zip(exact, exactName -> report("exact", 3))
+          _ <- zip(oversized, s"a$exactName" -> report("oversized", 20))
+          _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
+          opened <- Ref.make(Vector.empty[Path])
+          inputs <- DmarcInputs.read(
+            dir,
+            DmarcInputs.list,
+            Limits(2048, 8192, 4, maxArchiveMetadataBytes = cap),
+            path =>
+              opened.update(_ :+ path) *> ZIO.attemptBlocking(
+                new ZipFile(path.toFile)
+              )
+          )
+          indexed <- opened.get
+          html = DmarcHtml.render(inputs.reports, inputs.skipped)
+        } yield assertTrue(
+          indexed == Vector(exact),
+          inputs.reports.map(_.reportId) == Vector("exact", "later"),
+          DmarcSummary.from(inputs.reports).observations == 7,
+          inputs.skipped.map(_.source.displayName) == Vector("b-oversized.zip"),
+          html.contains("Partial results"),
+          html.contains("archive metadata limit")
+        )
+      }
+    },
+    test(
+      "applies the same metadata budget to ZIP64 with an archive comment"
+    ) {
+      withDirectory { dir =>
+        val archive = dir.resolve("a-zip64.zip")
+        val name = "zip64.xml"
+        val cap = 46 + name.length
+        val limits = Limits(2048, 8192, 4, maxArchiveMetadataBytes = cap)
+        for {
+          _ <- zip(archive, name -> report("zip64", 5))
+          _ <- addZip64Footer(archive, "f".repeat(65535))
+          _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
+          exact <- scan(dir, limits)
+          oversized <- scan(dir, limits.copy(maxArchiveMetadataBytes = cap - 1))
+        } yield assertTrue(
+          exact.reports.map(_.reportId) == Vector("zip64", "later"),
+          exact.skipped.isEmpty,
+          oversized.reports.map(_.reportId) == Vector("later"),
+          oversized.skipped.map(_.source.displayName) == Vector("a-zip64.zip"),
+          oversized.skipped.forall(_.reason.contains("archive metadata limit"))
         )
       }
     },

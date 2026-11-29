@@ -23,10 +23,12 @@ private[atbp] object DmarcInputs {
   case class Limits(
       maxInputBytes: Int,
       maxArchiveBytes: Long,
-      maxArchiveEntries: Int
+      maxArchiveEntries: Int,
+      maxArchiveMetadataBytes: Int = 8 * 1024 * 1024
   ) {
     require(maxInputBytes > 0 && maxInputBytes < Int.MaxValue)
     require(maxArchiveBytes > 0 && maxArchiveEntries > 0)
+    require(maxArchiveMetadataBytes > 0)
   }
 
   private val defaultLimits =
@@ -72,6 +74,19 @@ private[atbp] object DmarcInputs {
       listInputs: Path => Task[Vector[Path]],
       limits: Limits
   ): Task[ReadResult] =
+    read(
+      directory,
+      listInputs,
+      limits,
+      path => ZIO.attemptBlocking(new ZipFile(path.toFile))
+    )
+
+  def read(
+      directory: Path,
+      listInputs: Path => Task[Vector[Path]],
+      limits: Limits,
+      openZip: Path => Task[ZipFile]
+  ): Task[ReadResult] =
     for {
       inputs <- listInputs(directory).mapError(error =>
         new IOException(
@@ -80,7 +95,7 @@ private[atbp] object DmarcInputs {
         )
       )
       result <- ZIO.foldLeft(inputs)(empty)((result, path) =>
-        readInput(path, limits).map(result ++ _)
+        readInput(path, limits, openZip).map(result ++ _)
       )
       _ <- ZIO
         .fail {
@@ -94,12 +109,21 @@ private[atbp] object DmarcInputs {
         .when(result.reports.isEmpty)
     } yield result
 
-  private def readInput(path: Path, limits: Limits): UIO[ReadResult] = {
+  private def readInput(
+      path: Path,
+      limits: Limits,
+      openZip: Path => Task[ZipFile]
+  ): UIO[ReadResult] = {
     val source = ReportSource(path.getFileName.toString)
     val name = lowerName(source.fileName)
     val open = ZIO.attemptBlockingIO(Files.newInputStream(path))
     if (name.endsWith(".zip")) {
-      withResource(ZIO.attemptBlocking(new ZipFile(path.toFile)))(zip =>
+      val checkMetadata = ZIO
+        .attemptBlockingIO(
+          DmarcZipMetadata.validate(path, limits.maxArchiveMetadataBytes)
+        )
+        .flatMap(ZIO.fromEither(_))
+      withResource(checkMetadata *> openZip(path))(zip =>
         readArchive(zip, source, limits)
       ).catchAll(error => ZIO.succeed(skipped(source, errorReason(error))))
     } else {

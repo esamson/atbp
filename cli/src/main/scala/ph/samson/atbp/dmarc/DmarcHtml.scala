@@ -66,11 +66,117 @@ object DmarcHtml {
        |    <th scope="col">End (UTC)</th><th scope="col">Source</th></tr></thead>
        |    <tbody>$windows</tbody>
        |  </table>
+       |  ${renderCoverage(counted)}
        |  ${renderDuplicates(selection.counted)}
        |  ${renderDisputes(selection.disputed)}
        |</body>
        |</html>
        |""".stripMargin
+  }
+
+  private def renderCoverage(counted: Vector[DmarcReport]): String =
+    if (counted.isEmpty) ""
+    else {
+      val receivers = DmarcCoverage.receivers(counted).map { coverage =>
+        val summary = coverage.summary
+        Vector(
+          escape(coverage.domain),
+          escape(coverage.receiver),
+          coverage.earliestBegin.toString,
+          coverage.latestEnd.toString,
+          coverage.reports.toString,
+          summary.observations.toString,
+          summary.passes.toString,
+          passRate(summary.passes, summary.observations)
+        )
+      }
+      val sources = DmarcCoverage
+        .sourceIps(counted)
+        .map(source =>
+          Vector(
+            escape(source.domain),
+            escape(source.ip),
+            source.observations.toString
+          )
+        )
+      val policies = counted
+        .sortBy(report =>
+          (
+            report.policyDomain,
+            report.receiver,
+            report.begin,
+            report.end,
+            report.reportId
+          )
+        )
+        .map { report =>
+          val dispositions = DmarcCoverage
+            .dispositions(report)
+            .map { case (disposition, observations) =>
+              s"${escape(disposition)} = $observations"
+            }
+          Vector(
+            escape(report.policyDomain),
+            escape(report.receiver),
+            report.begin.toString,
+            report.end.toString,
+            escape(report.reportId),
+            renderFields(report.publishedPolicy),
+            if (dispositions.isEmpty) "unreported"
+            else dispositions.mkString(", ")
+          )
+        }
+      Vector(
+        renderTable(
+          "Receiver coverage",
+          Vector(
+            "Policy domain",
+            "Receiver",
+            "Earliest begin (UTC)",
+            "Latest end (UTC)",
+            "Distinct reports",
+            "Observations",
+            "DMARC passes",
+            "DMARC pass rate"
+          ),
+          receivers
+        ),
+        renderTable(
+          "Source IP volumes",
+          Vector("Policy domain", "Source IP", "Observations"),
+          sources
+        ),
+        renderTable(
+          "Published policies and observed dispositions",
+          Vector(
+            "Policy domain",
+            "Receiver",
+            "Begin (UTC)",
+            "End (UTC)",
+            "Report ID",
+            "Published policy",
+            "Observed disposition counts"
+          ),
+          policies
+        )
+      ).mkString("\n")
+    }
+
+  private def renderTable(
+      caption: String,
+      columns: Vector[String],
+      rows: Vector[Vector[String]]
+  ): String = {
+    val headings =
+      columns.map(column => s"""<th scope="col">$column</th>""").mkString
+    val body = rows
+      .map(cells => cells.mkString("<tr><td>", "</td><td>", "</td></tr>"))
+      .mkString("\n")
+    s"""<table>
+       |  <caption>$caption</caption>
+       |  <thead><tr>$headings</tr></thead>
+       |  <tbody>$body</tbody>
+       |</table>""".stripMargin
   }
 
   private def renderDuplicates(

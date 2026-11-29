@@ -34,7 +34,7 @@ The criteria below come from [SPEC.md](../SPEC.md). Task numbers refer to the [i
 
 ## Phase 3 — Explain the observations
 
-- [ ] **5. Show coverage, source volumes and policy history.** Depends on 4. Work in aggregation, the HTML renderer and `DmarcCoverageSpec`.
+- [x] **5. Show coverage, source volumes and policy history.** Depends on 4. Work in aggregation, the HTML renderer and `DmarcCoverageSpec`.
   - Display reporting dates in UTC, receiver coverage and totals, distinct reports, weighted observations, pass rate and source IP volumes. Keep policy domains distinguishable and use deterministic tie ordering.
   - Show published policy by domain, receiver and reporting window alongside observed disposition counts. Preserve evidence of policy changes across windows and disagreements between receivers.
   - Verify with `sbt --client "cli/testOnly *DmarcCoverageSpec"`. Assert 9 observations for `192.0.2.10` and 3 for `192.0.2.20` in the four-row report. Add a second fictional receiver with independently calculated totals, another domain, changed policies and tied counts. Assert attribution in the labelled HTML tables.

@@ -1,0 +1,90 @@
+package ph.samson.atbp.dmarc
+
+import zio.Task
+import zio.ZIO
+
+import java.awt.Desktop
+import java.io.IOException
+import java.net.URI
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+
+private[atbp] object DmarcPublication {
+  case class Operations(
+      write: (Path, String) => Task[Unit],
+      move: (Path, Path) => Task[Unit]
+  )
+
+  val live: Operations = Operations(
+    (path, content) =>
+      ZIO.attemptBlockingIO(Files.writeString(path, content, UTF_8)).unit,
+    (source, target) =>
+      ZIO
+        .attemptBlockingIO(
+          Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        )
+        .unit
+  )
+
+  def publish(
+      directory: Path,
+      html: String,
+      operations: Operations
+  ): Task[Path] = {
+    val output = directory.resolve("dmarc-report.html")
+    ZIO
+      .acquireReleaseWith(
+        ZIO.attemptBlockingIO(
+          Files.createTempFile(directory, ".dmarc-report-", ".tmp")
+        )
+      )(temp =>
+        ZIO
+          .attemptBlockingIO(Files.deleteIfExists(temp))
+          .tapError(error =>
+            ZIO.logWarning(
+              s"Could not remove temporary report $temp: ${error.getMessage}"
+            )
+          )
+          .ignore
+      ) { temp =>
+        operations.write(temp, html) *> operations.move(temp, output).as(output)
+      }
+      .mapError(error =>
+        new IOException(
+          s"Could not publish $output: ${error.getMessage}",
+          error
+        )
+      )
+  }
+
+  def openBrowser(uri: URI): Task[Unit] =
+    ZIO.attempt(System.getProperty("os.name")).flatMap { osName =>
+      if (osName.startsWith("Linux"))
+        openLinuxBrowser(uri, builder => ZIO.attemptBlockingIO(builder.start()))
+      else ZIO.attemptBlocking(Desktop.getDesktop.browse(uri))
+    }
+
+  private[atbp] def openLinuxBrowser(
+      uri: URI,
+      start: ProcessBuilder => Task[Process]
+  ): Task[Unit] = {
+    val command = new ProcessBuilder("xdg-open", uri.toASCIIString)
+      .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+      .redirectError(ProcessBuilder.Redirect.DISCARD)
+
+    ZIO.acquireReleaseWith(start(command))(process =>
+      ZIO.succeed(process.destroy())
+    ) { process =>
+      for {
+        _ <- ZIO.attemptBlockingIO(process.getOutputStream.close())
+        status <- ZIO.attemptBlockingInterrupt(process.waitFor())
+        _ <- ZIO
+          .fail(new IOException(s"xdg-open exited with status $status"))
+          .when(status != 0)
+      } yield ()
+    }
+  }
+}

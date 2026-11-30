@@ -3,7 +3,6 @@ package ph.samson.atbp.cli
 import better.files.File
 import ph.samson.atbp.dmarc.DmarcInputs
 import ph.samson.atbp.dmarc.DmarcPublication
-import zio.Duration
 import zio.ExitCode
 import zio.Ref
 import zio.Task
@@ -111,6 +110,7 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             text.contains(".xml.gz"),
             text.contains(".zip"),
             text.contains("dmarc-report.html"),
+            text.contains("xdg-open"),
             text.contains("default browser")
           )
         }
@@ -193,201 +193,36 @@ object DmarcCommandSpec extends ZIOSpecDefault {
         )
       }
     },
-    test(
-      "finishes after the Linux desktop handoff while the viewer remains open"
-    ) {
+    test("passes the published file URI to xdg-open on Linux") {
       withDirectory { dir =>
         val target = dir.resolve("dmarc-report.html")
-        ZIO.acquireReleaseWith(shell("exec sleep 30"))(viewer =>
-          ZIO.succeed(viewer.destroyForcibly()).unit
-        ) { viewer =>
-          for {
-            _ <- write(dir.resolve(inputName), xml)
-            handedOff <- Ref.make(Vector.empty[(List[String], Vector[String])])
-            opener = (uri: URI) =>
-              DmarcPublication.openLinuxBrowser(
-                uri,
-                builder =>
-                  builder.command().asScala.toList match {
-                    case "xdg-settings" :: _ =>
-                      shell("printf 'example.viewer.desktop\\n'")
-                    case command @ ("gtk-launch" :: _) =>
-                      TestConsole.output.flatMap(output =>
-                        handedOff.update(_ :+ (command, output.toVector))
-                      ) *> shell("exit 0")
-                    case _ => ZIO.succeed(viewer)
-                  }
-              )
-            completed <- Live.withLive(
-              runWith(dir, opener, DmarcPublication.live)
-            )(
-              _.timeout(Duration.fromSeconds(3))
-            )
-            handoffs <- handedOff.get
-            result <- read(target)
-            alive <- ZIO.succeed(viewer.isAlive)
-          } yield assertTrue(
-            completed.nonEmpty,
-            alive,
-            handoffs == Vector(
-              (
-                List(
-                  "gtk-launch",
-                  "--",
-                  "example.viewer.desktop",
-                  target.toUri.toASCIIString
-                ),
-                Vector(s"$target\n")
-              )
-            ),
-            result.trim.endsWith("</html>")
-          )
-        }
-      }
-    },
-    test(
-      "falls back to GIO when GTK is unavailable and returns after handoff"
-    ) {
-      withDirectory { dir =>
-        val target = dir.resolve("dmarc-report.html")
-        val desktop = dir.resolve("example.viewer.desktop")
-        ZIO.acquireReleaseWith(shell("exec sleep 30"))(viewer =>
-          ZIO.succeed(viewer.destroyForcibly()).unit
-        ) { viewer =>
-          for {
-            _ <- write(dir.resolve(inputName), xml)
-            calls <- Ref.make(Vector.empty[(List[String], Vector[String])])
-            opener = (uri: URI) =>
-              DmarcPublication.openLinuxBrowser(
-                uri,
-                builder =>
-                  builder.command().asScala.toList match {
-                    case "xdg-settings" :: _ =>
-                      shell("printf 'example.viewer.desktop\\n'")
-                    case "gtk-launch" :: _ =>
-                      ZIO.attemptBlockingIO(
-                        new ProcessBuilder(
-                          dir.resolve("missing-gtk-launch").toString
-                        ).start()
-                      )
-                    case command @ ("gio" :: _) =>
-                      TestConsole.output.flatMap(output =>
-                        calls.update(_ :+ (command, output.toVector))
-                      ) *> shell("exit 0")
-                    case _ => ZIO.fail(new IOException("unexpected launcher"))
-                  },
-                _ => ZIO.succeed(desktop)
-              )
-            completed <- Live.withLive(
-              runWith(dir, opener, DmarcPublication.live)
-            )(_.timeout(Duration.fromSeconds(3)))
-            handoffs <- calls.get
-            html <- read(target)
-          } yield assertTrue(
-            completed.nonEmpty,
-            viewer.isAlive,
-            handoffs == Vector(
-              (
-                List(
-                  "gio",
-                  "launch",
-                  desktop.toString,
-                  target.toUri.toASCIIString
-                ),
-                Vector(s"$target\n")
-              )
-            ),
-            html.trim.endsWith("</html>")
-          )
-        }
-      }
-    },
-    test(
-      "resolves desktop IDs in XDG directory precedence including nested entries"
-    ) {
-      withDirectory { dir =>
-        for {
-          first <- ZIO.attemptBlockingIO(
-            Files.createDirectory(dir.resolve("first"))
-          )
-          second <- ZIO.attemptBlockingIO(
-            Files.createDirectory(dir.resolve("second"))
-          )
-          nested <- ZIO.attemptBlockingIO(
-            Files.createDirectory(first.resolve("vendor"))
-          )
-          expected = nested.resolve("viewer.desktop")
-          _ <- write(expected, "first")
-          _ <- write(second.resolve("vendor-viewer.desktop"), "second")
-          found <- ZIO.attemptBlockingIO(
-            DmarcPublication.findDesktopFile(
-              "vendor-viewer.desktop",
-              Seq(first, second)
-            )
-          )
-        } yield assertTrue(found.contains(expected))
-      }
-    },
-    test("reports unavailable or rejected GIO handoffs without retrying") {
-      withDirectory { dir =>
-        val target = dir.resolve("dmarc-report.html")
-        val desktop = dir.resolve("example.viewer.desktop")
         for {
           _ <- write(dir.resolve(inputName), xml)
-          calls <- Ref.make(Vector.empty[String])
-          run = (missing: Boolean) =>
-            runAndCaptureExit(
-              runWith(
-                dir,
-                uri =>
-                  DmarcPublication.openLinuxBrowser(
-                    uri,
-                    builder => {
-                      val executable = builder.command().getFirst
-                      calls.update(_ :+ executable) *> (executable match {
-                        case "xdg-settings" =>
-                          shell("printf 'example.viewer.desktop\\n'")
-                        case "gtk-launch" =>
-                          ZIO.fail(
-                            new java.nio.file.NoSuchFileException(executable)
-                          )
-                        case "gio" if missing =>
-                          ZIO.fail(
-                            new java.nio.file.NoSuchFileException(executable)
-                          )
-                        case "gio" => shell("exit 6")
-                        case _     =>
-                          ZIO.fail(new IOException("unexpected launcher"))
-                      })
-                    },
-                    _ => ZIO.succeed(desktop)
-                  ),
-                DmarcPublication.live
-              )
-            )
-          rejected <- run(false)
-          missing <- run(true)
-          commands <- calls.get
-          output <- TestConsole.output
-          html <- read(target)
+          calls <- Ref.make(Vector.empty[(List[String], Vector[String])])
+          _ <- runWith(
+            dir,
+            uri =>
+              DmarcPublication.openLinuxBrowser(
+                uri,
+                builder =>
+                  TestConsole.output.flatMap(output =>
+                    calls.update(
+                      _ :+ (builder.command().asScala.toList, output.toVector)
+                    )
+                  ) *> shell("exit 0")
+              ),
+            DmarcPublication.live
+          )
+          opened <- calls.get
         } yield assertTrue(
-          rejected.exists(_.code != 0),
-          missing.exists(_.code != 0),
-          commands == Vector(
-            "xdg-settings",
-            "gtk-launch",
-            "gio",
-            "xdg-settings",
-            "gtk-launch",
-            "gio"
-          ),
-          output.toVector == Vector(s"$target\n", s"$target\n"),
-          html.trim.endsWith("</html>")
+          opened == Vector(
+            (List("xdg-open", target.toUri.toASCIIString), Vector(s"$target\n"))
+          )
         )
       }
     },
     test(
-      "returns a nonzero exit after Linux desktop rejection and keeps the printed HTML"
+      "returns a nonzero exit when xdg-open fails and keeps the printed HTML"
     ) {
       withDirectory { dir =>
         val target = dir.resolve("dmarc-report.html")
@@ -397,13 +232,7 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             runWith(
               dir,
               uri =>
-                DmarcPublication.openLinuxBrowser(
-                  uri,
-                  builder =>
-                    if (builder.command().getFirst == "xdg-settings")
-                      shell("printf 'example.viewer.desktop\\n'")
-                    else shell("exit 6")
-                ),
+                DmarcPublication.openLinuxBrowser(uri, _ => shell("exit 4")),
               DmarcPublication.live
             )
           )
@@ -413,7 +242,7 @@ object DmarcCommandSpec extends ZIOSpecDefault {
         } yield assertTrue(
           exit.exists(_.code != 0),
           output.toVector == Vector(s"$target\n"),
-          logs.exists(_.contains("gtk-launch exited with status 6")),
+          logs.exists(_.contains("xdg-open exited with status 4")),
           result.contains("Fictional Réceiver")
         )
       }

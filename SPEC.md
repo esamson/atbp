@@ -12,7 +12,7 @@ Give a domain administrator one local command to answer three questions about a 
 | `atbp dmarc reports/` | Analyze the directory given as the single positional argument. Support relative and absolute paths, including paths with spaces. |
 | `atbp dmarc --help` | Show the optional directory argument, supported formats, output filename and browser behavior. |
 
-On success, create or replace `dmarc-report.html` in the input directory, print its absolute path, then open its file URI in the local default browser. A browser-launch failure returns a nonzero exit and leaves the completed file available at the printed path.
+On success, create or replace `dmarc-report.html` in the input directory, print its absolute path, then open its file URI with `xdg-open` on Linux or the default browser on other systems. A launch failure returns a nonzero exit and leaves the completed file available at the printed path.
 
 ## Input and analysis
 
@@ -41,7 +41,7 @@ Use descriptive field names, repository formatting and deterministic ordering fo
 - All automated tests must run from a fresh checkout using independently authored synthetic reports. Use reserved example domains, documentation IP addresses, fictional receivers and invented report metadata, policies and counts. Generate compressed inputs from the synthetic XML.
 - For a synthetic report for `example.test`, give four rows observation counts of 5 (both aligned), 4 (SPF alone), 2 (DKIM alone) and 1 (neither). Assert 12 observations, 11 DMARC passes (91.7%) and one failure. Assign the first two rows to `192.0.2.10` and the other two to `192.0.2.20`, and verify source totals of 9 and 3. Verify receiver totals independently with a second fictional receiver.
 - Use small synthetic fixtures for counted rows, multiple policy domains, duplicates, all supported encodings, multi-member ZIPs, missing raw authentication details, XML/HTML escaping and malformed input. Exercise both directory argument forms, successful refresh, write failure, and browser-launch failure. Capture the URI with a test browser opener and verify the completed file exists before launch.
-- Run `sbt --client "cli/test"` and manually run `atbp dmarc reports/` on a desktop with a directory of synthetic reports to confirm the default browser opens the generated report. Follow the root AGENTS.md fixup and staging loop for a Scala commit.
+- Run `sbt --client "cli/test"` and manually run `atbp dmarc reports/` on a desktop with a directory of synthetic reports to confirm the generated report opens. Follow the root AGENTS.md fixup and staging loop for a Scala commit.
 
 ## Boundaries
 

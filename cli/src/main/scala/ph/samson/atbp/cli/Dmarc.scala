@@ -47,7 +47,7 @@ case class Dmarc(directory: Path) extends ToolCommand {
       _ <- Console.printLine(output)
       _ <- openBrowser(output.toUri).mapError(error =>
         new IOException(
-          s"Could not open the default browser for $output: ${error.getMessage}",
+          s"Could not open report $output: ${error.getMessage}",
           error
         )
       )
@@ -77,7 +77,9 @@ object Dmarc {
             "Read plain XML (.xml), gzip-compressed XML (.xml.gz), and XML members of ZIP archives (.zip)."
           ),
           p("Create or refresh dmarc-report.html and print its absolute path."),
-          p("Open the report in the local default browser.")
+          p(
+            "Open the report with xdg-open on Linux or the default browser on other systems."
+          )
         )
       )
       .map(Dmarc(_))

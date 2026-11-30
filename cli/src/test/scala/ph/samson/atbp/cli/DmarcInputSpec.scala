@@ -14,12 +14,15 @@ import zio.test.*
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+import java.util.zip.CRC32
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import scala.util.Using
 
@@ -51,12 +54,28 @@ object DmarcInputSpec extends ZIOSpecDefault {
     }.unit
 
   private def zip(path: Path, entries: (String, String)*): Task[Unit] =
+    writeZip(path, ZipEntry.DEFLATED, entries)
+
+  private def writeZip(
+      path: Path,
+      method: Int,
+      entries: Seq[(String, String)]
+  ): Task[Unit] =
     ZIO.attemptBlockingIO {
       val bytes = new ByteArrayOutputStream()
       Using.resource(new ZipOutputStream(bytes)) { stream =>
         entries.foreach { case (name, xml) =>
-          stream.putNextEntry(new ZipEntry(name))
-          stream.write(xml.getBytes(UTF_8))
+          val data = xml.getBytes(UTF_8)
+          val entry = new ZipEntry(name)
+          entry.setMethod(method)
+          if (method == ZipEntry.STORED) {
+            val crc = new CRC32()
+            crc.update(data)
+            entry.setCrc(crc.getValue)
+            entry.setSize(data.length)
+          }
+          stream.putNextEntry(entry)
+          stream.write(data)
           stream.closeEntry()
         }
       }
@@ -66,19 +85,37 @@ object DmarcInputSpec extends ZIOSpecDefault {
   private def scan(dir: Path, limits: Limits) =
     DmarcInputs.read(dir, DmarcInputs.list, limits)
 
-  private def addZip64Footer(path: Path, comment: String): Task[Unit] =
+  private val zip64EntryExtraSize = 28
+
+  private def makeZip64(path: Path, comment: String): Task[Unit] =
     ZIO.attemptBlockingIO {
       val original = Files.readAllBytes(path)
       val legacyOffset = original.length - 22
       val legacy = ByteBuffer.wrap(original).order(LITTLE_ENDIAN)
       val count = legacy.getShort(legacyOffset + 10).toLong
-      val size = legacy.getInt(legacyOffset + 12).toLong
-      val offset = legacy.getInt(legacyOffset + 16).toLong
+      val size = legacy.getInt(legacyOffset + 12) + zip64EntryExtraSize
+      val offset = legacy.getInt(legacyOffset + 16)
+      val expanded = legacy.getInt(offset + 24).toLong
+      val compressed = legacy.getInt(offset + 20).toLong
+      val localOffset = legacy.getInt(offset + 42).toLong
+      legacy
+        .putInt(offset + 20, -1)
+        .putInt(offset + 24, -1)
+        .putInt(offset + 42, -1)
+      legacy.putShort(offset + 30, zip64EntryExtraSize.toShort)
       val commentBytes = comment.getBytes(UTF_8)
       val result = ByteBuffer
-        .allocate(original.length + 56 + 20 + commentBytes.length)
+        .allocate(
+          original.length + zip64EntryExtraSize + 56 + 20 + commentBytes.length
+        )
         .order(LITTLE_ENDIAN)
       result.put(original, 0, legacyOffset)
+      result
+        .putShort(1)
+        .putShort(24)
+        .putLong(expanded)
+        .putLong(compressed)
+        .putLong(localOffset)
       // Add a single-disk ZIP64 end record and locator ahead of the classic footer.
       result.putInt(0x06064b50).putLong(44).putShort(45).putShort(45)
       result
@@ -88,7 +125,11 @@ object DmarcInputSpec extends ZIOSpecDefault {
         .putLong(count)
         .putLong(size)
         .putLong(offset)
-      result.putInt(0x07064b50).putInt(0).putLong(legacyOffset.toLong).putInt(1)
+      result
+        .putInt(0x07064b50)
+        .putInt(0)
+        .putLong((legacyOffset + zip64EntryExtraSize).toLong)
+        .putInt(1)
       result
         .putInt(0x06054b50)
         .putShort(0)
@@ -220,25 +261,66 @@ object DmarcInputSpec extends ZIOSpecDefault {
           _ <- zip(exact, exactName -> report("exact", 3))
           _ <- zip(oversized, s"a$exactName" -> report("oversized", 20))
           _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
-          opened <- Ref.make(Vector.empty[Path])
+          opened <- Ref.make(Vector.empty[(Path, FileChannel)])
           inputs <- DmarcInputs.read(
             dir,
             DmarcInputs.list,
             Limits(2048, 8192, 4, maxArchiveMetadataBytes = cap),
             path =>
-              opened.update(_ :+ path) *> ZIO.attemptBlocking(
-                new ZipFile(path.toFile)
-              )
+              ZIO
+                .attemptBlockingIO(FileChannel.open(path, READ))
+                .tap(file => opened.update(_ :+ (path -> file)))
           )
-          indexed <- opened.get
+          handles <- opened.get
           html = DmarcHtml.render(inputs.reports, inputs.skipped)
         } yield assertTrue(
-          indexed == Vector(exact),
+          handles.map(_._1) == Vector(exact, oversized),
+          handles.forall { case (_, file) => !file.isOpen },
           inputs.reports.map(_.reportId) == Vector("exact", "later"),
           DmarcSummary.from(inputs.reports).observations == 7,
           inputs.skipped.map(_.source.displayName) == Vector("b-oversized.zip"),
           html.contains("Partial results"),
-          html.contains("archive metadata limit")
+          html.contains("archive metadata limit"),
+          inputs.skipped.forall(
+            _.reason.contains("before parsing the ZIP central directory")
+          )
+        )
+      }
+    },
+    test("reads only the opened archive when its pathname is replaced") {
+      withDirectory { dir =>
+        val archive = dir.resolve("a-original.zip")
+        val replacement = dir.resolve("replacement.tmp")
+        val name = "record.xml"
+        val limits =
+          Limits(2048, 8192, 4, maxArchiveMetadataBytes = 46 + name.length)
+        for {
+          _ <- zip(archive, name -> report("original", 3))
+          _ <- zip(replacement, s"a$name" -> report("replacement", 20))
+          _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
+          opened <- Ref.make(Option.empty[FileChannel])
+          inputs <- DmarcInputs.read(
+            dir,
+            DmarcInputs.list,
+            limits,
+            path =>
+              ZIO.attemptBlockingIO(FileChannel.open(path, READ)).flatMap {
+                file =>
+                  ZIO
+                    .attemptBlockingIO(
+                      Files.move(replacement, path, REPLACE_EXISTING)
+                    )
+                    .tapError(_ => ZIO.attemptBlockingIO(file.close()).ignore)
+                    .as(file)
+                    .tap(file => opened.set(Some(file)))
+              }
+          )
+          handle <- opened.get
+        } yield assertTrue(
+          inputs.reports.map(_.reportId) == Vector("original", "later"),
+          DmarcSummary.from(inputs.reports).observations == 7,
+          inputs.skipped.isEmpty,
+          handle.exists(!_.isOpen)
         )
       }
     },
@@ -248,11 +330,11 @@ object DmarcInputSpec extends ZIOSpecDefault {
       withDirectory { dir =>
         val archive = dir.resolve("a-zip64.zip")
         val name = "zip64.xml"
-        val cap = 46 + name.length
+        val cap = 46 + name.length + zip64EntryExtraSize
         val limits = Limits(2048, 8192, 4, maxArchiveMetadataBytes = cap)
         for {
           _ <- zip(archive, name -> report("zip64", 5))
-          _ <- addZip64Footer(archive, "f".repeat(65535))
+          _ <- makeZip64(archive, "f".repeat(65535))
           _ <- plain(dir.resolve("z-later.xml"), report("later", 4))
           exact <- scan(dir, limits)
           oversized <- scan(dir, limits.copy(maxArchiveMetadataBytes = cap - 1))
@@ -262,6 +344,33 @@ object DmarcInputSpec extends ZIOSpecDefault {
           oversized.reports.map(_.reportId) == Vector("later"),
           oversized.skipped.map(_.source.displayName) == Vector("a-zip64.zip"),
           oversized.skipped.forall(_.reason.contains("archive metadata limit"))
+        )
+      }
+    },
+    test("skips a stored member with a bad CRC and reads the next member") {
+      withDirectory { dir =>
+        val archive = dir.resolve("a-stored.zip")
+        for {
+          _ <- writeZip(
+            archive,
+            ZipEntry.STORED,
+            Seq("bad.xml" -> report("bad", 20), "good.xml" -> report("good", 3))
+          )
+          _ <- ZIO.attemptBlockingIO {
+            val bytes = Files.readAllBytes(archive)
+            val zip = ByteBuffer.wrap(bytes).order(LITTLE_ENDIAN)
+            val centralOffset = zip.getInt(bytes.length - 22 + 16)
+            val crcOffset = centralOffset + 16
+            zip.putInt(crcOffset, zip.getInt(crcOffset) ^ 1)
+            Files.write(archive, bytes)
+          }
+          inputs <- scan(dir, Limits(2048, 8192, 4))
+        } yield assertTrue(
+          inputs.reports.map(_.reportId) == Vector("good"),
+          inputs.skipped.map(_.source.displayName) == Vector(
+            "a-stored.zip!/bad.xml"
+          ),
+          inputs.skipped.forall(_.reason.contains("checksum mismatch"))
         )
       }
     },

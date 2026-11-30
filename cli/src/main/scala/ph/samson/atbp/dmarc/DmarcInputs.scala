@@ -7,14 +7,14 @@ import zio.ZIO
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption.READ
 import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.GZIPInputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters.*
 import scala.util.Try
@@ -78,14 +78,15 @@ private[atbp] object DmarcInputs {
       directory,
       listInputs,
       limits,
-      path => ZIO.attemptBlocking(new ZipFile(path.toFile))
+      path =>
+        ZIO.attemptBlockingIO(FileChannel.open(path, READ, NOFOLLOW_LINKS))
     )
 
   def read(
       directory: Path,
       listInputs: Path => Task[Vector[Path]],
       limits: Limits,
-      openZip: Path => Task[ZipFile]
+      openZip: Path => Task[FileChannel]
   ): Task[ReadResult] =
     for {
       inputs <- listInputs(directory).mapError(error =>
@@ -112,20 +113,18 @@ private[atbp] object DmarcInputs {
   private def readInput(
       path: Path,
       limits: Limits,
-      openZip: Path => Task[ZipFile]
+      openZip: Path => Task[FileChannel]
   ): UIO[ReadResult] = {
     val source = ReportSource(path.getFileName.toString)
     val name = lowerName(source.fileName)
     val open = ZIO.attemptBlockingIO(Files.newInputStream(path))
     if (name.endsWith(".zip")) {
-      val checkMetadata = ZIO
-        .attemptBlockingIO(
-          DmarcZipMetadata.validate(path, limits.maxArchiveMetadataBytes)
-        )
-        .flatMap(ZIO.fromEither(_))
-      withResource(checkMetadata *> openZip(path))(zip =>
-        readArchive(zip, source, limits)
-      ).catchAll(error => ZIO.succeed(skipped(source, errorReason(error))))
+      withResource(openZip(path)) { file =>
+        ZIO
+          .attemptBlocking(DmarcZip.read(file, limits.maxArchiveMetadataBytes))
+          .flatMap(ZIO.fromEither(_))
+          .flatMap(zip => readArchive(zip, source, limits))
+      }.catchAll(error => ZIO.succeed(skipped(source, errorReason(error))))
     } else {
       val report = if (name.endsWith(".xml.gz")) {
         withResource(open)(stream =>
@@ -141,11 +140,11 @@ private[atbp] object DmarcInputs {
   }
 
   private def readArchive(
-      zip: ZipFile,
+      zip: DmarcZip,
       archive: ReportSource,
       limits: Limits
   ): Task[ReadResult] =
-    ZIO.attemptBlocking(zip.entries()).flatMap { entries =>
+    ZIO.attemptBlocking(zip.entries).flatMap { entries =>
       def readEntries(
           count: Int,
           remainingBytes: Long,
@@ -153,15 +152,20 @@ private[atbp] object DmarcInputs {
       ): UIO[ReadResult] =
         ZIO
           .attemptBlocking(
-            Option.when(entries.hasMoreElements)(entries.nextElement())
+            entries
+              .nextOption()
+              .fold[Either[IOException, Option[DmarcZip.Entry]]](Right(None))(
+                _.map(Some(_))
+              )
           )
+          .flatMap(ZIO.fromEither(_))
           .foldZIO(
             error =>
               ZIO.succeed(result ++ skipped(archive, errorReason(error))),
             {
               case None        => ZIO.succeed(result)
               case Some(entry) =>
-                val source = archive.copy(memberName = Some(entry.getName))
+                val source = archive.copy(memberName = Some(entry.name))
                 if (count >= limits.maxArchiveEntries) {
                   ZIO.succeed(
                     result ++ skipped(
@@ -169,10 +173,7 @@ private[atbp] object DmarcInputs {
                       s"Reached the archive entry limit of ${limits.maxArchiveEntries}. Remaining entries were skipped."
                     )
                   )
-                } else if (
-                  entry.isDirectory || !lowerName(entry.getName)
-                    .endsWith(".xml")
-                ) {
+                } else if (!lowerName(entry.name).endsWith(".xml")) {
                   readEntries(count + 1, remainingBytes, result)
                 } else {
                   readMember(
@@ -227,20 +228,18 @@ private[atbp] object DmarcInputs {
   }
 
   private def readMember(
-      zip: ZipFile,
-      entry: ZipEntry,
+      zip: DmarcZip,
+      entry: DmarcZip.Entry,
       byteLimit: Int
   ): UIO[MemberRead] =
     withResource(
-      ZIO
-        .attemptBlocking(Option(zip.getInputStream(entry)))
-        .someOrFail(new IOException("ZIP member stream is unavailable"))
+      ZIO.attemptBlocking(zip.open(entry)).flatMap(ZIO.fromEither(_))
     )(input => ZIO.attemptBlocking(readMemberBytes(input, entry, byteLimit)))
       .catchAll(error => ZIO.succeed(MemberRead.Failed(0, errorReason(error))))
 
   private def readMemberBytes(
       input: InputStream,
-      entry: ZipEntry,
+      entry: DmarcZip.Entry,
       byteLimit: Int
   ): MemberRead = {
     val buffer = new Array[Byte](8192)
@@ -256,7 +255,7 @@ private[atbp] object DmarcInputs {
       ).toEither match {
         case Left(error) => MemberRead.Failed(bytesRead, errorReason(error))
         case Right(-1)   =>
-          if (bytesRead != entry.getSize || checksum.getValue != entry.getCrc) {
+          if (bytesRead != entry.size || checksum.getValue != entry.crc) {
             MemberRead.Failed(bytesRead, "ZIP member size or checksum mismatch")
           } else MemberRead.Complete(bytes.toByteArray)
         case Right(length) if length > remaining =>

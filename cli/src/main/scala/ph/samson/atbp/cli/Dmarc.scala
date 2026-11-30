@@ -62,8 +62,11 @@ object Dmarc {
     (Args.text(
       "directory"
     ) ?? "Directory to analyze. Defaults to the current directory.")
-      .atMost(1)
-      .mapTry(paths => Path.of(paths.headOption.getOrElse(".")))
+      .atLeast(0)
+      .mapTry { paths =>
+        require(paths.size <= 1, extraArgumentUsage)
+        Path.of(paths.headOption.getOrElse("."))
+      }
 
   val command: Command[Dmarc] =
     Command("dmarc", directory)

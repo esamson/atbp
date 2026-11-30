@@ -1,17 +1,12 @@
 package ph.samson.atbp.cli
 
 import zio.Cause
-import zio.Console
 import zio.ExitCode
 import zio.Runtime
-import zio.UIO
 import zio.ZIO
-import zio.ZIOAppArgs
 import zio.ZLayer
 import zio.cli.CliApp
-import zio.cli.CliConfig
 import zio.cli.Command
-import zio.cli.CommandDirective
 import zio.cli.HelpDoc.*
 import zio.cli.HelpDoc.Span.*
 import zio.cli.Options
@@ -74,24 +69,6 @@ object Main extends ZIOCliDefault {
         )
       )
     )
-
-  override def run =
-    ZIOAppArgs.getArgs.flatMap(args =>
-      runWithDmarcArgumentCheck(args.toList, super.run, exit(_))
-    )
-
-  private[cli] def runWithDmarcArgumentCheck[R, E](
-      args: List[String],
-      run: ZIO[R, E, Any],
-      requestExit: ExitCode => UIO[Unit]
-  ): ZIO[R, E, Any] =
-    // CliApp dispatches the command without checking the parser's leftovers.
-    atbp.parse(Name :: args, CliConfig.default).either.flatMap {
-      case Right(CommandDirective.UserDefined(_ :: _, (_, _: Dmarc))) =>
-        Console.printLineError(Dmarc.extraArgumentUsage).ignore *>
-          requestExit(ExitCode.failure)
-      case _ => run
-    }
 
   override def cliApp = CliApp.make(
     name = Name,

@@ -126,7 +126,6 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             Files.createDirectory(dir.resolve("extra"))
           )
           opens <- Ref.make(0)
-          exitCode <- Ref.make(Option.empty[ExitCode])
           app = CliApp.make(Main.Name, Main.Version, text(""), Main.atbp) {
             case (_, command: Dmarc) =>
               command.runWith(
@@ -137,18 +136,13 @@ object DmarcCommandSpec extends ZIOSpecDefault {
             case (_, command) => command.execute
           }
           args = List("--quiet", "dmarc", dir.toString, extraDir.toString)
-          _ <- Main.runWithDmarcArgumentCheck(
-            args,
-            app.run(args),
-            code => exitCode.set(Some(code))
-          )
-          exit <- exitCode.get
-          diagnostics <- TestConsole.outputErr
+          exit <- app.run(args).exit
+          diagnostics <- TestConsole.output
           contents <- ZIO.attemptBlockingIO(Files.readAllBytes(target))
           calls <- opens.get
         } yield assertTrue(
-          exit.exists(_.code != 0),
-          diagnostics.exists(_.contains("Usage: atbp dmarc [<directory>]")),
+          exit.isFailure,
+          diagnostics.exists(_.contains("Expected at most one directory")),
           contents.sameElements(oldHtml.getBytes(UTF_8)),
           calls == 0
         )

@@ -46,8 +46,9 @@ distinguishing "D2 verified" from "D2 not verified" on a given run.
 
 1. Walk up from the given dir until `.md2c.conf` (HOCON `spaceKey`, `pageId`)
 2. Assign Confluence titles for the whole page set (`PageTitles.assign`) **before**
-   any draft: unique logical titles unchanged; each duplicate set sorted by source
-   path—first path bare, later paths +N U+200B (ZERO WIDTH SPACE). Then match
+   any draft: trim leading and trailing whitespace (Confluence stores titles
+   trimmed); unique logical titles otherwise unchanged; each duplicate set sorted
+   by source path—first path bare, later paths +N U+200B (ZERO WIDTH SPACE). Then match
    a direct child by that title. If none matches, reuse a page anywhere in the
    space with that exact title and move it under this parent on publish; a
    current page is not moved under a draft parent. Otherwise create an empty
@@ -67,7 +68,7 @@ distinguishing "D2 verified" from "D2 not verified" on a given run.
 
 - Folder notes: `{dir}/{dir}.md` or `README.md` or `index.md` → `MarkdownBranch`
 - Dotfiles skipped in the walk (`.md2c.conf` is loaded separately, not a page)
-- Title = YAML `title:` else node name; strip a leading H1 that duplicates title.
+- Title = YAML `title:` else node name; the Confluence title trims leading and trailing whitespace; strip a leading H1 that duplicates the logical title.
   Duplicate logical titles: Confluence title at publish boundary only (child match,
   space-wide reuse, else `createDraft`); first path in sort order bare, later
   paths +N U+200B. A reused page keeps its id and is not deleted from the old

@@ -165,6 +165,52 @@ object PublisherLinksSpec extends ZIOSpecDefault {
         suffixed.parentId.contains("fincore")
       )
     },
+    test(
+      "reuses a trimmed title when the source directory name has a trailing space"
+    ) {
+      val title = "Boo - Self-service SAP FAST file generation from KLS"
+      val childTitle = "Boo- Self-service FAST File Generation"
+      for {
+        source <- sourceTree(
+          s"$title /${childTitle}.md" -> "Body"
+        )
+        dirName = source.root match {
+          case SourceTree.Node.Directory(_, _, children) =>
+            children.head.name
+          case SourceTree.Node.MarkdownBranch(_, _, children) =>
+            children.head.name
+          case other => other.name
+        }
+        client <- FakeClient.make()
+        empty <- Parser.parseMarkdown("")
+        _ <- client.pages.update { pages =>
+          val parent = page(
+            "boo",
+            title,
+            Some("root"),
+            "current",
+            PageBodyWrite(empty)
+          )
+          val child = page(
+            "fast",
+            childTitle,
+            Some("boo"),
+            "current",
+            PageBodyWrite(empty)
+          )
+          pages ++ Map(parent.id -> parent, child.id -> child)
+        }
+        _ <- publish(source, client)
+        pages <- client.pages.get
+      } yield assertTrue(
+        dirName == s"$title ",
+        pages.values.count(_.title == title) == 1,
+        pages.values.count(_.title == s"$title ") == 0,
+        pages("boo").status == "current",
+        pages("fast").id == "fast",
+        pages("fast").parentId.contains("boo")
+      )
+    },
     test("suffixes folder notes after lexicographically earlier siblings") {
       val zws = PageTitles.ZeroWidthSpace
       for {
@@ -873,9 +919,11 @@ object PublisherLinksSpec extends ZIOSpecDefault {
         isPrivate: Boolean
     ): Task[PageSingle] = for {
       id <- nextId.updateAndGet(_ + 1)
+      // Confluence trims titles and allows a draft to share a current page's
+      // trimmed title. Publishing that draft is what fails.
       created = page(
         id.toString,
-        request.title,
+        request.title.trim,
         Some(request.parentId),
         request.status,
         request.body
@@ -896,7 +944,7 @@ object PublisherLinksSpec extends ZIOSpecDefault {
         val titleTaken = request.status == "current" && existing.values.exists {
           page =>
             page.id != request.id && page.status == "current" &&
-            page.title == request.title
+            page.title.trim == request.title.trim
         }
         if (request.version.number != expectedVersion)
           ZIO.fail(
@@ -921,7 +969,7 @@ object PublisherLinksSpec extends ZIOSpecDefault {
             val current = pages(request.id)
             val updated = current.copy(
               status = request.status,
-              title = request.title,
+              title = request.title.trim,
               parentId = request.parentId.orElse(current.parentId),
               version = current.version.copy(
                 number = request.version.number,

@@ -61,6 +61,18 @@ object PageTitleSpec extends ZIOSpecDefault {
         result(page("Other.md", "Same Title").source) == s"Same Title$zws"
       )
     },
+    test("trailing whitespace is the same Confluence title") {
+      val pages = List(
+        page("Dir ", "Topic "),
+        page("Other.md", "Topic")
+      )
+      val result = PageTitles.assign(pages)
+      val zws = PageTitles.ZeroWidthSpace
+      assertTrue(
+        result(page("Dir ", "Topic ").source) == "Topic",
+        result(page("Other.md", "Topic").source) == s"Topic$zws"
+      )
+    },
     test("Topic and topic are different groups") {
       val pages = List(
         page("Upper/Topic.md", "Topic"),

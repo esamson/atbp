@@ -196,7 +196,9 @@ object Publisher {
     ): Task[Unit] =
       ZIO.foreachDiscard(sourcePages) { page =>
         val confluenceTitle = assignedTitles(page.source)
-        val suffixCount = confluenceTitle.length - page.logicalTitle.length
+        val suffixCount = confluenceTitle.reverseIterator
+          .takeWhile(_ == PageTitles.ZeroWidthSpace.head)
+          .length
         if (suffixCount > 0)
           ZIO.logInfo(
             s"""duplicate Confluence title: ${page.relativePath} "${page.logicalTitle}" + $suffixCount"""

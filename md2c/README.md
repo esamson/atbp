@@ -119,7 +119,10 @@ at a time.
 Confluence requires unique page titles in a space. When two or more pages in the
 published tree share the same logical title (YAML `title` or node name), md2c
 assigns a distinct Confluence title for the **whole tree** before it creates or
-matches any draft. A title that appears only once stays as written. In each
+matches any draft. Leading and trailing whitespace is removed first: Confluence
+stores titles trimmed, and publishing a draft whose trimmed title is already
+current fails with "a page with this title already exists". A title that
+appears only once stays as that trimmed text. In each
 duplicate set, source paths are sorted; the first keeps the bare logical title
 and each later path gets one more invisible U+200B (ZERO WIDTH SPACE) appended.
 Child lookup uses that assigned string. If no child has it, an existing page

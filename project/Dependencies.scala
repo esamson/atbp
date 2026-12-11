@@ -50,7 +50,7 @@ object Dependencies {
 
     val laminar = Def.setting("com.raquo" %%% "laminar" % "17.2.1")
 
-    val mermaidJava = "ph.samson" % "mermaid-java" % "0.3.0-beta.2"
+    val mermaidJava = "ph.samson" % "mermaid-java" % "0.4.0"
 
     val pdfbox = "org.apache.pdfbox" % "pdfbox" % "3.0.8"
 

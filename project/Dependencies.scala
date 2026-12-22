@@ -8,7 +8,7 @@ object Dependencies {
     val AdfBuilderJava = "2.9.2"
     val CommonMark = "0.33.0"
     val D2 = "v0.9.0"
-    val Zio = "2.1.27"
+    val Zio = "2.1.28"
     val ZioConfig = "4.1.3"
     val ZioHttp = "3.11.4"
     val ZioLogging = "2.5.5"
